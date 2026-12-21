@@ -29,6 +29,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Run pytest unit & integration suite
         run: pytest -v
+      - name: Check ReportLab PDF dependency
+        run: python -c "import reportlab; import pypdf; print('PDF stack ready:', reportlab.__version__)"
       - name: Run synthetic report smoke test
         run: python -m scripts.simulate --out-dir synthetic-report
 

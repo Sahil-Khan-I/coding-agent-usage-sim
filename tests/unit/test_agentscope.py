@@ -295,9 +295,9 @@ def test_sqlite_wal_and_cli_roundtrip(tmp_path: Path, capsys) -> None:
     with store.connect() as con:
         mode = con.execute("PRAGMA journal_mode").fetchone()[0]
     assert mode.lower() == "wal"
-    assert store.get_schema_version() == 1
+    assert store.get_schema_version() == 2
 
     rc = cli_main(["--data-dir", str(data_dir), "--json", "status"])
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["schemaVersion"] == 1
+    assert out["schemaVersion"] == 2

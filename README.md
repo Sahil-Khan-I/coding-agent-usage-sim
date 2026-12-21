@@ -9,15 +9,17 @@
 - **Local Discovery & Incremental Scanning**: Discovers installed coding agents across macOS, Linux, and Windows using read-only access and byte-offset/inode checkpoints (`Claude Code`, `Codex CLI`, `Gemini CLI`, `Hermes`, `Pi`, `Cursor`, `OpenCode`, `Antigravity`, `Cline`, `Roo Code`, `Kilo Code`, `Continue`, `GitHub Copilot`, `Windsurf`, `Aider`, `Amazon Q`, `OpenClaw`, `Amp`, `Kimi`, `Ollama`, `LM Studio`, `llama.cpp`, `vLLM`, `OpenRouter`, `LiteLLM`, `OpenAI-compatible JSONL`).
 - **Unified Event Model & Deduplication**: Normalizes events with `null` preserved for unavailable measurements, prevents double counting of cached tokens, cumulative counters, forked sessions, and streamed chunks, and tracks provenance per event.
 - **Interactive Observatory Web App (`apps/web`)**: Next.js App Router, strict TypeScript, Tailwind CSS, Motion, and Apache ECharts featuring:
-  - Editorial Overview with global date/agent/model/project filters and `Cmd/Ctrl + K` command palette
+  - Editorial Overview with global date/agent/model/project filters, daily/weekly/monthly resolution, hour-of-day heatmap, expandable insight formulas, and `Cmd/Ctrl + K` command palette
+  - Request-level Cost Explorer (`/explorer`) with sorting, pagination, pricing provenance, and Markdown formula copy
   - Side-by-side Agent Comparison & verified 13-capability Compatibility Matrix
   - Interactive Session Explorer Profiler with nested subagent lanes, timeline zoom, cost-spike jump, and event inspector
   - Project Intelligence with privacy-safe aliases, exclusion controls, and optional read-only Git log correlation
   - Context Profiler with ECharts treemap, stacked context window chart, and inefficiency detectors
-  - Cost Intelligence distinguishing actual billed spend, API-equivalent valuation, user-entered subscriptions, local inference, and simulated runs
-  - Model Substitution Simulator & Local Inference Hardware Economics calculator
+  - Cost Intelligence & Subscription Economics distinguishing actual billed spend, API-equivalent valuation, multi-subscription break-even/allocation, local inference, and simulated runs
+  - Hybrid Model Substitution Simulator (with task-success evaluation metrics) & Local vs Cloud Hardware Economics (`/local`) with custom benchmark import
+  - Data Quality & Coverage audit (`/data-quality`) surfacing missing fields, unknown models, and registry freshness
   - Research Workspace with anonymized CSV, JSON, and Apache Parquet exports (via DuckDB)
-  - Privacy-safe Shareable SVG/PNG Editorial Reports
+  - Multi-page ReportLab PDF, GitHub Markdown, HTML, customizable ZIP bundles, and privacy-safe Shareable SVG/PNG Cards (`/reports`)
 - **Full CLI (`agentscope`)**: `discover`, `scan`, `status`, `usage`, `agents`, `sessions`, `projects`, `inspect`, `export`, `simulate`, `doctor`, `serve`, `reset`.
 
 ## Installation & Quick Start

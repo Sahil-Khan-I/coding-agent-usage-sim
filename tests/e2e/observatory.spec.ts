@@ -6,15 +6,18 @@ const SCREENSHOT_DIR = path.resolve(__dirname, "../../docs/screenshots");
 
 const ROUTES = [
   { name: "overview", path: "/" },
+  { name: "explorer", path: "/explorer" },
+  { name: "costs", path: "/costs" },
+  { name: "simulator", path: "/simulator" },
+  { name: "local", path: "/local" },
   { name: "agents", path: "/agents" },
   { name: "sessions", path: "/sessions" },
   { name: "projects", path: "/projects" },
   { name: "models", path: "/models" },
   { name: "context", path: "/context" },
-  { name: "costs", path: "/costs" },
-  { name: "simulator", path: "/simulator" },
   { name: "research", path: "/research" },
   { name: "reports", path: "/reports" },
+  { name: "data-quality", path: "/data-quality" },
   { name: "settings", path: "/settings" },
   { name: "onboarding", path: "/onboarding" },
 ];
