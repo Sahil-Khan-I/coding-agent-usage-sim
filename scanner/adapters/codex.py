@@ -287,21 +287,22 @@ class CodexAdapter:
                             delta_rs = max(0, rs - max_totals["reasoning"])
                             prev_total_sum = cur_sum
 
-                            est_usd, p_ver, _ = self.pricing.estimate_usd(
+                            calc = self.pricing.calculate(
                                 session_model,
                                 input_tokens=delta_inp,
                                 output_tokens=delta_out,
                                 cache_read_tokens=delta_cr,
                                 cache_write_tokens=delta_cw,
-                                reasoning_tokens=0,  # OpenAI bills reasoning inside output
+                                reasoning_tokens=delta_rs,
                                 context_tokens=last_ctx,
+                                event_timestamp=ts,
                             )
                             src_id = f"tok:{jf.name}:{offset}"
                             events.append(
                                 UsageEvent(
                                     id=_stable_id(self.id, src_id),
                                     agentId=self.id,
-                                    provider=self.pricing.classify_provider(session_model) if session_model else "openai",
+                                    provider=calc.provider if session_model else "openai",
                                     model=session_model,
                                     sessionId=sess_id,
                                     projectId=project_id,
@@ -317,8 +318,8 @@ class CodexAdapter:
                                     ),
                                     cost=CostBreakdown(
                                         actualUsd=None,
-                                        estimatedUsd=est_usd,
-                                        pricingVersion=p_ver,
+                                        estimatedUsd=calc.estimated_usd,
+                                        pricingVersion=calc.pricing_version,
                                     ),
                                     status="ok",
                                     sourceRecordId=src_id,
@@ -329,6 +330,7 @@ class CodexAdapter:
                                         "mode": session_mode,
                                         "effort": effort,
                                         "contextSizeTokens": last_ctx,
+                                        "costCalculation": calc.to_metadata(),
                                         "provenance": "codex.token_count.delta",
                                     },
                                 )

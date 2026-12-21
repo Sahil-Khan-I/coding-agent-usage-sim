@@ -164,13 +164,14 @@ class GeminiCliAdapter:
                     inp = out = cr = th = None
                     est_usd = None
                     p_ver = None
+                    calc_meta = None
                     if isinstance(toks, dict):
                         raw_in = int(toks.get("input") or 0)
                         out = int(toks.get("output") or 0)
                         cr = int(toks.get("cached") or 0)
                         th = int(toks.get("thoughts") or 0)
                         inp = max(0, raw_in - cr)
-                        est_usd, p_ver, _ = self.pricing.estimate_usd(
+                        calc = self.pricing.calculate(
                             model,
                             input_tokens=inp,
                             output_tokens=out,
@@ -178,7 +179,11 @@ class GeminiCliAdapter:
                             cache_write_tokens=0,
                             reasoning_tokens=th,
                             context_tokens=raw_in,
+                            event_timestamp=ts,
                         )
+                        est_usd = calc.estimated_usd
+                        p_ver = calc.pricing_version
+                        calc_meta = calc.to_metadata()
                     src_id = f"{cf.name}:{idx}:gemini"
                     events.append(
                         UsageEvent(
@@ -203,7 +208,11 @@ class GeminiCliAdapter:
                             sourceRecordId=src_id,
                             sourceSchemaVersion="gemini-cli-json-v1",
                             measurement="observed",
-                            metadata={"projectLabel": project_id, "provenance": "gemini_cli.tokens"},
+                            metadata={
+                                "projectLabel": project_id,
+                                "costCalculation": calc_meta,
+                                "provenance": "gemini_cli.tokens",
+                            },
                         )
                     )
 

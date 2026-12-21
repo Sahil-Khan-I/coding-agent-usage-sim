@@ -1,13 +1,15 @@
-"""SQLite WAL persistence, versioned migrations, incremental rollups, and DuckDB export."""
+"""SQLite WAL persistence, versioned migrations (v2), incremental & hourly rollups, and DuckDB export."""
 
 from __future__ import annotations
 
 import datetime as dt
 import json
 import sqlite3
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from scanner.pricing import PricingRegistry
 from scanner.schemas import (
     AgentInstallation,
     ScanCheckpoint,
@@ -15,7 +17,7 @@ from scanner.schemas import (
     UsageEvent,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 MIGRATIONS: list[tuple[int, str]] = [
     (
@@ -188,18 +190,73 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_sessions_meas ON sessions(measurement, estimated_usd DESC, started_at DESC);
         """,
     ),
+    (
+        2,
+        """
+        CREATE TABLE IF NOT EXISTS hourly_rollups (
+            day_local TEXT NOT NULL,
+            hour_local INTEGER NOT NULL,
+            agent_id TEXT NOT NULL,
+            project_id TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            measurement TEXT NOT NULL DEFAULT 'observed',
+            event_count INTEGER NOT NULL DEFAULT 0,
+            model_requests INTEGER NOT NULL DEFAULT 0,
+            tool_calls INTEGER NOT NULL DEFAULT 0,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+            reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+            estimated_usd REAL NOT NULL DEFAULT 0.0,
+            PRIMARY KEY (day_local, hour_local, agent_id, project_id, model, measurement)
+        );
+
+        CREATE TABLE IF NOT EXISTS tool_category_rollups (
+            day_local TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            project_id TEXT NOT NULL DEFAULT '',
+            measurement TEXT NOT NULL DEFAULT 'observed',
+            tool_category TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (day_local, agent_id, project_id, measurement, tool_category)
+        );
+
+        CREATE TABLE IF NOT EXISTS model_evaluations (
+            model_id TEXT PRIMARY KEY,
+            task_success_rate REAL NOT NULL,
+            avg_retries REAL NOT NULL DEFAULT 0.0,
+            sample_size INTEGER NOT NULL DEFAULT 0,
+            notes TEXT,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS local_benchmarks (
+            id TEXT PRIMARY KEY,
+            server_name TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            hardware_name TEXT NOT NULL,
+            input_tps REAL NOT NULL,
+            output_tps REAL NOT NULL,
+            watts REAL,
+            measured_at TEXT NOT NULL,
+            notes TEXT
+        );
+        """,
+    ),
 ]
 
 
-def _day_local_from_iso(ts_iso: str) -> str:
+def _day_hour_local_from_iso(ts_iso: str) -> tuple[str, int]:
     try:
         s = ts_iso[:-1] + "+00:00" if ts_iso.endswith("Z") else ts_iso
         d = dt.datetime.fromisoformat(s)
         if d.tzinfo is None:
             d = d.replace(tzinfo=dt.timezone.utc)
-        return d.astimezone().date().isoformat()
+        loc = d.astimezone()
+        return loc.date().isoformat(), loc.hour
     except ValueError:
-        return ts_iso[:10]
+        return ts_iso[:10], 0
 
 
 class SQLiteStore:
@@ -215,6 +272,11 @@ class SQLiteStore:
         con.execute("PRAGMA foreign_keys = ON")
         return con
 
+    def _ensure_column(self, con: sqlite3.Connection, table: str, col: str, ddl: str) -> None:
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+        if col not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
     def _init_db(self) -> None:
         with self.connect() as con:
             con.execute(
@@ -225,7 +287,79 @@ class SQLiteStore:
             for ver, sql in MIGRATIONS:
                 if ver not in applied:
                     con.executescript(sql)
+                    if ver == 2:
+                        self._ensure_column(con, "events", "hour_local", "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "events", "pricing_confidence", "TEXT")
+                        self._ensure_column(con, "events", "billing_mode", "TEXT DEFAULT 'standard'")
+                        self._ensure_column(con, "daily_rollups", "priced_requests", "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "subscriptions", "currency", "TEXT NOT NULL DEFAULT 'USD'")
+                        self._ensure_column(con, "subscriptions", "tax_rate_pct", "REAL NOT NULL DEFAULT 0.0")
+                        self._ensure_column(con, "subscriptions", "fx_rate_to_usd", "REAL NOT NULL DEFAULT 1.0")
+                        self._ensure_column(con, "subscriptions", "started_at", "TEXT")
+                        self._ensure_column(con, "subscriptions", "ended_at", "TEXT")
+                        self._ensure_column(con, "subscriptions", "allocation_method", "TEXT NOT NULL DEFAULT 'none'")
+                        con.execute("CREATE INDEX IF NOT EXISTS idx_events_confidence ON events(pricing_confidence)")
+                        con.execute("CREATE INDEX IF NOT EXISTS idx_events_provider ON events(provider)")
+                        self._backfill_v2_rollups(con)
                     con.execute("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)", (ver, now))
+
+    def _backfill_v2_rollups(self, con: sqlite3.Connection) -> None:
+        existing_cnt = con.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]
+        if existing_cnt == 0:
+            return
+        rows = con.execute(
+            """
+            SELECT id, agent_id, project_id, model, timestamp, day_local, event_type,
+                   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                   estimated_usd, measurement, metadata_json
+            FROM events
+            """
+        ).fetchall()
+        hourly_acc: dict[tuple, list[Any]] = {}
+        tool_acc: dict[tuple, int] = defaultdict(int)
+        for r in rows:
+            day_loc, hr = _day_hour_local_from_iso(r["timestamp"])
+            key = (day_loc, hr, r["agent_id"], r["project_id"] or "", r["model"] or "", r["measurement"])
+            acc = hourly_acc.get(key)
+            if acc is None:
+                acc = [0, 0, 0, 0, 0, 0, 0, 0, 0.0]
+                hourly_acc[key] = acc
+            acc[0] += 1
+            if r["event_type"] == "model_request":
+                acc[1] += 1
+            is_tool = r["event_type"] in ("tool_call", "file_read", "file_write", "command")
+            if is_tool:
+                acc[2] += 1
+                try:
+                    cat = str(json.loads(r["metadata_json"] or "{}").get("toolCategory") or "other")
+                except Exception:
+                    cat = "other"
+                tool_acc[(day_loc, r["agent_id"], r["project_id"] or "", r["measurement"], cat)] += 1
+            acc[3] += r["input_tokens"] or 0
+            acc[4] += r["output_tokens"] or 0
+            acc[5] += r["cache_read_tokens"] or 0
+            acc[6] += r["cache_write_tokens"] or 0
+            acc[7] += r["reasoning_tokens"] or 0
+            acc[8] += r["estimated_usd"] or 0.0
+
+        con.executemany(
+            """
+            INSERT OR REPLACE INTO hourly_rollups(
+                day_local, hour_local, agent_id, project_id, model, measurement,
+                event_count, model_requests, tool_calls,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_usd
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [(*k, *v) for k, v in hourly_acc.items()],
+        )
+        con.executemany(
+            """
+            INSERT OR REPLACE INTO tool_category_rollups(
+                day_local, agent_id, project_id, measurement, tool_category, count
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [(*k, cnt) for k, cnt in tool_acc.items()],
+        )
 
     def get_schema_version(self) -> int:
         with self.connect() as con:
@@ -329,7 +463,7 @@ class SQLiteStore:
             )
 
     def ingest_events(self, events: Iterable[UsageEvent]) -> dict[str, int]:
-        """Insert events idempotently (deduped by (agent_id, source_record_id)) and update sessions & rollups."""
+        """Insert events idempotently and batch-update sessions, daily_rollups, hourly_rollups, and tool_category_rollups."""
         batch = list(events)
         if not batch:
             return {"inserted": 0, "skipped": 0, "sessions_touched": 0}
@@ -340,21 +474,29 @@ class SQLiteStore:
         touched_sessions: set[str] = set()
         seen_projects: dict[str, Optional[str]] = {}
 
+        daily_acc: dict[tuple, list[Any]] = {}
+        hourly_acc: dict[tuple, list[Any]] = {}
+        tool_acc: dict[tuple, int] = defaultdict(int)
+
         with self.connect() as con:
             for ev in batch:
-                day_local = _day_local_from_iso(ev.timestamp)
+                day_local, hour_local = _day_hour_local_from_iso(ev.timestamp)
                 if ev.project_id:
                     seen_projects[ev.project_id] = ev.metadata.get("projectLabel") or ev.project_id
+
+                cost_calc = ev.metadata.get("costCalculation") if isinstance(ev.metadata, dict) else None
+                p_conf = cost_calc.get("pricingConfidence") if isinstance(cost_calc, dict) else None
+                b_mode = cost_calc.get("billingMode") if isinstance(cost_calc, dict) else "standard"
 
                 cur = con.execute(
                     """
                     INSERT OR IGNORE INTO events(
                         id, agent_id, provider, model, session_id, parent_session_id, project_id,
-                        timestamp, day_local, duration_ms, event_type,
+                        timestamp, day_local, hour_local, duration_ms, event_type,
                         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                        actual_usd, estimated_usd, pricing_version, status,
+                        actual_usd, estimated_usd, pricing_version, pricing_confidence, billing_mode, status,
                         source_record_id, source_schema_version, measurement, metadata_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ev.id,
@@ -366,6 +508,7 @@ class SQLiteStore:
                         ev.project_id,
                         ev.timestamp,
                         day_local,
+                        hour_local,
                         ev.duration_ms,
                         ev.event_type,
                         ev.tokens.input,
@@ -376,6 +519,8 @@ class SQLiteStore:
                         ev.cost.actual_usd,
                         ev.cost.estimated_usd,
                         ev.cost.pricing_version,
+                        p_conf,
+                        b_mode,
                         ev.status,
                         ev.source_record_id,
                         ev.source_schema_version,
@@ -389,21 +534,61 @@ class SQLiteStore:
                 inserted += 1
                 touched_sessions.add(ev.session_id)
 
-                is_req = 1 if ev.event_type == "model_request" else 0
+                is_req = 1 if (ev.event_type == "model_request" and ev.status != "user_turn") else 0
+                is_priced_req = 1 if (is_req and ev.cost.estimated_usd is not None) else 0
                 is_tool = 1 if ev.event_type in ("tool_call", "file_read", "file_write", "command") else 0
                 is_err = 1 if ev.event_type == "error" or ev.status == "error" else 0
                 is_retry = 1 if ev.event_type == "retry" else 0
 
-                con.execute(
+                d_key = (day_local, ev.agent_id, ev.project_id or "", ev.model or "", ev.measurement)
+                d_row = daily_acc.get(d_key)
+                if d_row is None:
+                    d_row = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0]
+                    daily_acc[d_key] = d_row
+                d_row[0] += 1
+                d_row[1] += is_req
+                d_row[2] += is_tool
+                d_row[3] += is_err
+                d_row[4] += is_retry
+                d_row[5] += ev.tokens.input or 0
+                d_row[6] += ev.tokens.output or 0
+                d_row[7] += ev.tokens.cache_read or 0
+                d_row[8] += ev.tokens.cache_write or 0
+                d_row[9] += ev.tokens.reasoning or 0
+                d_row[10] += ev.cost.actual_usd or 0.0
+                d_row[11] += ev.cost.estimated_usd or 0.0
+                d_row[12] += is_priced_req
+
+                h_key = (day_local, hour_local, ev.agent_id, ev.project_id or "", ev.model or "", ev.measurement)
+                h_row = hourly_acc.get(h_key)
+                if h_row is None:
+                    h_row = [0, 0, 0, 0, 0, 0, 0, 0, 0.0]
+                    hourly_acc[h_key] = h_row
+                h_row[0] += 1
+                h_row[1] += is_req
+                h_row[2] += is_tool
+                h_row[3] += ev.tokens.input or 0
+                h_row[4] += ev.tokens.output or 0
+                h_row[5] += ev.tokens.cache_read or 0
+                h_row[6] += ev.tokens.cache_write or 0
+                h_row[7] += ev.tokens.reasoning or 0
+                h_row[8] += ev.cost.estimated_usd or 0.0
+
+                if is_tool:
+                    cat = str(ev.metadata.get("toolCategory") or "other")
+                    tool_acc[(day_local, ev.agent_id, ev.project_id or "", ev.measurement, cat)] += 1
+
+            if daily_acc:
+                con.executemany(
                     """
                     INSERT INTO daily_rollups(
                         day_local, agent_id, project_id, model, measurement,
                         event_count, model_requests, tool_calls, errors, retries,
                         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                        actual_usd, estimated_usd
-                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        actual_usd, estimated_usd, priced_requests
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(day_local, agent_id, project_id, model, measurement) DO UPDATE SET
-                        event_count = event_count + 1,
+                        event_count = event_count + excluded.event_count,
                         model_requests = model_requests + excluded.model_requests,
                         tool_calls = tool_calls + excluded.tool_calls,
                         errors = errors + excluded.errors,
@@ -414,26 +599,44 @@ class SQLiteStore:
                         cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
                         reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                         actual_usd = actual_usd + excluded.actual_usd,
+                        estimated_usd = estimated_usd + excluded.estimated_usd,
+                        priced_requests = priced_requests + excluded.priced_requests
+                    """,
+                    [(*k, *v) for k, v in daily_acc.items()],
+                )
+
+            if hourly_acc:
+                con.executemany(
+                    """
+                    INSERT INTO hourly_rollups(
+                        day_local, hour_local, agent_id, project_id, model, measurement,
+                        event_count, model_requests, tool_calls,
+                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_usd
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(day_local, hour_local, agent_id, project_id, model, measurement) DO UPDATE SET
+                        event_count = event_count + excluded.event_count,
+                        model_requests = model_requests + excluded.model_requests,
+                        tool_calls = tool_calls + excluded.tool_calls,
+                        input_tokens = input_tokens + excluded.input_tokens,
+                        output_tokens = output_tokens + excluded.output_tokens,
+                        cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+                        cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+                        reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                         estimated_usd = estimated_usd + excluded.estimated_usd
                     """,
-                    (
-                        day_local,
-                        ev.agent_id,
-                        ev.project_id or "",
-                        ev.model or "",
-                        ev.measurement,
-                        is_req,
-                        is_tool,
-                        is_err,
-                        is_retry,
-                        ev.tokens.input or 0,
-                        ev.tokens.output or 0,
-                        ev.tokens.cache_read or 0,
-                        ev.tokens.cache_write or 0,
-                        ev.tokens.reasoning or 0,
-                        ev.cost.actual_usd or 0.0,
-                        ev.cost.estimated_usd or 0.0,
-                    ),
+                    [(*k, *v) for k, v in hourly_acc.items()],
+                )
+
+            if tool_acc:
+                con.executemany(
+                    """
+                    INSERT INTO tool_category_rollups(
+                        day_local, agent_id, project_id, measurement, tool_category, count
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(day_local, agent_id, project_id, measurement, tool_category) DO UPDATE SET
+                        count = count + excluded.count
+                    """,
+                    [(*k, cnt) for k, cnt in tool_acc.items()],
                 )
 
             for pid, label in seen_projects.items():
@@ -451,6 +654,93 @@ class SQLiteStore:
 
         return {"inserted": inserted, "skipped": skipped, "sessions_touched": len(touched_sessions)}
 
+    def reprice_events(self, pricing: PricingRegistry) -> dict[str, int]:
+        """Re-evaluate historical model_request events with current/historical pricing registry and rebuild rollups."""
+        updated = 0
+        unpriced = 0
+        touched_sessions: set[str] = set()
+        with self.connect() as con:
+            rows = con.execute(
+                """
+                SELECT id, session_id, model, timestamp, input_tokens, output_tokens,
+                       cache_read_tokens, cache_write_tokens, reasoning_tokens, metadata_json
+                FROM events
+                WHERE event_type = 'model_request' AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)
+                """
+            ).fetchall()
+
+            ev_updates = []
+            for r in rows:
+                meta = json.loads(r["metadata_json"] or "{}")
+                ctx_sz = meta.get("contextSizeTokens")
+                calc = pricing.calculate(
+                    r["model"],
+                    input_tokens=int(r["input_tokens"] or 0),
+                    output_tokens=int(r["output_tokens"] or 0),
+                    cache_read_tokens=int(r["cache_read_tokens"] or 0),
+                    cache_write_tokens=int(r["cache_write_tokens"] or 0),
+                    reasoning_tokens=int(r["reasoning_tokens"] or 0),
+                    context_tokens=int(ctx_sz) if ctx_sz else None,
+                    event_timestamp=r["timestamp"],
+                )
+                meta["costCalculation"] = calc.to_metadata()
+                if calc.estimated_usd is None:
+                    unpriced += 1
+                else:
+                    updated += 1
+                touched_sessions.add(r["session_id"])
+                ev_updates.append((
+                    calc.estimated_usd,
+                    calc.pricing_version,
+                    calc.pricing_confidence,
+                    calc.billing_mode,
+                    calc.provider,
+                    json.dumps(meta),
+                    r["id"],
+                ))
+
+            con.executemany(
+                """
+                UPDATE events
+                SET estimated_usd = ?, pricing_version = ?, pricing_confidence = ?, billing_mode = ?,
+                    provider = COALESCE(provider, ?), metadata_json = ?
+                WHERE id = ?
+                """,
+                ev_updates,
+            )
+
+            # Rebuild daily_rollups & hourly_rollups from events
+            con.execute("DELETE FROM daily_rollups")
+            con.execute(
+                """
+                INSERT INTO daily_rollups(
+                    day_local, agent_id, project_id, model, measurement,
+                    event_count, model_requests, tool_calls, errors, retries,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    actual_usd, estimated_usd, priced_requests
+                )
+                SELECT
+                    day_local, agent_id, COALESCE(project_id, ''), COALESCE(model, ''), measurement,
+                    COUNT(*),
+                    SUM(CASE WHEN event_type = 'model_request' AND COALESCE(status, '') != 'user_turn' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type IN ('tool_call','file_read','file_write','command') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type = 'error' OR status = 'error' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN event_type = 'retry' THEN 1 ELSE 0 END),
+                    SUM(COALESCE(input_tokens, 0)),
+                    SUM(COALESCE(output_tokens, 0)),
+                    SUM(COALESCE(cache_read_tokens, 0)),
+                    SUM(COALESCE(cache_write_tokens, 0)),
+                    SUM(COALESCE(reasoning_tokens, 0)),
+                    SUM(COALESCE(actual_usd, 0.0)),
+                    SUM(COALESCE(estimated_usd, 0.0)),
+                    SUM(CASE WHEN event_type = 'model_request' AND estimated_usd IS NOT NULL THEN 1 ELSE 0 END)
+                FROM events
+                GROUP BY day_local, agent_id, COALESCE(project_id, ''), COALESCE(model, ''), measurement
+                """
+            )
+            self._recompute_sessions(con, touched_sessions)
+        return {"repriced": updated, "unpriced": unpriced, "sessionsUpdated": len(touched_sessions)}
+
     def _recompute_sessions(self, con: sqlite3.Connection, session_ids: set[str]) -> None:
         if not session_ids:
             return
@@ -465,7 +755,7 @@ class SQLiteStore:
                     MAX(timestamp) AS ended_at,
                     MAX(measurement) AS measurement,
                     COUNT(*) AS event_count,
-                    SUM(CASE WHEN event_type = 'model_request' THEN 1 ELSE 0 END) AS model_requests,
+                    SUM(CASE WHEN event_type = 'model_request' AND COALESCE(status, '') != 'user_turn' THEN 1 ELSE 0 END) AS model_requests,
                     SUM(CASE WHEN event_type IN ('tool_call','file_read','file_write','command') THEN 1 ELSE 0 END) AS tool_calls,
                     SUM(CASE WHEN event_type = 'error' OR status = 'error' THEN 1 ELSE 0 END) AS errors,
                     SUM(CASE WHEN event_type = 'retry' THEN 1 ELSE 0 END) AS retries,
@@ -595,17 +885,19 @@ class SQLiteStore:
 
     def clear_all_data(self, keep_settings: bool = True) -> None:
         with self.connect() as con:
-            for tbl in ("events", "sessions", "daily_rollups", "projects", "checkpoints", "installations", "scan_runs"):
+            for tbl in (
+                "events", "sessions", "daily_rollups", "hourly_rollups",
+                "tool_category_rollups", "projects", "checkpoints", "installations", "scan_runs",
+            ):
                 con.execute(f"DELETE FROM {tbl}")
             if not keep_settings:
-                for tbl in ("subscriptions", "custom_prices", "app_settings"):
+                for tbl in ("subscriptions", "custom_prices", "model_evaluations", "local_benchmarks", "app_settings"):
                     con.execute(f"DELETE FROM {tbl}")
 
     def delete_simulated_data(self) -> None:
         with self.connect() as con:
-            con.execute("DELETE FROM events WHERE measurement = 'simulated'")
-            con.execute("DELETE FROM sessions WHERE measurement = 'simulated'")
-            con.execute("DELETE FROM daily_rollups WHERE measurement = 'simulated'")
+            for tbl in ("events", "sessions", "daily_rollups", "hourly_rollups", "tool_category_rollups"):
+                con.execute(f"DELETE FROM {tbl} WHERE measurement = 'simulated'")
 
     def export_parquet_with_duckdb(self, out_path: Path) -> bool:
         """Use optional DuckDB to export anonymized events to Parquet."""
@@ -617,9 +909,6 @@ class SQLiteStore:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         con = duckdb.connect(":memory:")
         try:
-            con.execute("INSTALL sqlite; LOAD sqlite;")
-        except Exception:
-            # Fallback: copy rows through Python into DuckDB table
             with self.connect() as sq:
                 rows = sq.execute(
                     """
@@ -649,19 +938,6 @@ class SQLiteStore:
                     [tuple(r) for r in rows],
                 )
             con.execute(f"COPY export_events TO '{out_path.as_posix()}' (FORMAT PARQUET)")
-            return True
-        else:
-            con.execute(
-                f"""
-                COPY (
-                    SELECT id, agent_id, provider, model, session_id, parent_session_id, project_id,
-                           timestamp, day_local, duration_ms, event_type,
-                           input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                           actual_usd, estimated_usd, pricing_version, status, measurement
-                    FROM sqlite_scan('{self.db_path.as_posix()}', 'events')
-                ) TO '{out_path.as_posix()}' (FORMAT PARQUET)
-                """
-            )
             return True
         finally:
             con.close()

@@ -441,20 +441,21 @@ class ClaudeCodeAdapter:
             cw = int(rec["cacheWrite"])
             ctx_sz = inp + cr + cw
             model = rec["model"]
-            est_usd, p_ver, _ = self.pricing.estimate_usd(
+            calc = self.pricing.calculate(
                 model,
                 input_tokens=inp,
                 output_tokens=out,
                 cache_read_tokens=cr,
                 cache_write_tokens=cw,
                 context_tokens=ctx_sz,
+                event_timestamp=rec["timestamp"],
             )
             src_id = f"msg:{mid}"
             events.append(
                 UsageEvent(
                     id=_stable_id(self.id, src_id),
                     agentId=self.id,
-                    provider=self.pricing.classify_provider(model),
+                    provider=calc.provider,
                     model=model,
                     sessionId=rec["sessionId"],
                     parentSessionId=rec["parentSessionId"],
@@ -471,8 +472,8 @@ class ClaudeCodeAdapter:
                     ),
                     cost=CostBreakdown(
                         actualUsd=None,
-                        estimatedUsd=est_usd if (inp + out + cr + cw) > 0 else None,
-                        pricingVersion=p_ver,
+                        estimatedUsd=calc.estimated_usd if (inp + out + cr + cw) > 0 else None,
+                        pricingVersion=calc.pricing_version,
                     ),
                     status="ok",
                     sourceRecordId=src_id,
@@ -484,6 +485,7 @@ class ClaudeCodeAdapter:
                         "isSidechain": rec["isSidechain"],
                         "hasThinkingBlock": rec["hasThinking"],
                         "contextSizeTokens": ctx_sz,
+                        "costCalculation": calc.to_metadata(),
                         "provenance": "claude.assistant.usage",
                     },
                 )

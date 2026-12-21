@@ -17,10 +17,13 @@ export interface ModelPriceEntry {
   batchDiscount?: number;
   source: string;
   effectiveDate: string;
+  lastVerifiedDate?: string;
+  officialSourceUrl?: string;
   currency: string;
+  pricingAvailability?: string;
 }
 
 export const PRICING_VERSION = registry.version;
 export const PRICING_CURRENCY = registry.currency;
 export const MODEL_PRICING_LIST = registry.models as ModelPriceEntry[];
-export const TIER_FALLBACKS = registry.tierFallbacks;
+export const CURRENCY_RATES_TO_USD = registry.currencyRatesToUsd;
