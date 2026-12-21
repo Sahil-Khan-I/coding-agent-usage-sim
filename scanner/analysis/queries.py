@@ -231,6 +231,7 @@ def get_overview(
             SELECT
                 r.model AS model,
                 SUM(r.model_requests) AS requests,
+                SUM(r.priced_requests) AS priced_requests,
                 SUM(r.input_tokens) AS input_tokens,
                 SUM(r.output_tokens) AS output_tokens,
                 SUM(r.cache_read_tokens) AS cache_read_tokens,
@@ -247,14 +248,70 @@ def get_overview(
 
         tool_rows = con.execute(
             f"""
-            SELECT COALESCE(json_extract(e.metadata_json, '$.toolCategory'), 'other') AS cat, COUNT(*) AS cnt
-            FROM events e
-            {where} {"AND" if where else "WHERE"} e.event_type IN ('tool_call','file_read','file_write','command')
-            GROUP BY cat
+            SELECT t.tool_category AS cat, SUM(t.count) AS cnt
+            FROM tool_category_rollups t
+            {r_where.replace("r.", "t.")}
+            GROUP BY t.tool_category
             ORDER BY cnt DESC
             """,
-            params,
+            r_params,
         ).fetchall()
+
+        hourly_rows = con.execute(
+            f"""
+            SELECT h.hour_local AS hour, SUM(h.model_requests) AS requests, SUM(h.estimated_usd) AS estimated_usd,
+                   SUM(h.input_tokens + h.output_tokens + h.cache_read_tokens) AS tokens
+            FROM hourly_rollups h
+            {r_where.replace("r.", "h.")}
+            GROUP BY h.hour_local
+            ORDER BY h.hour_local ASC
+            """,
+            r_params,
+        ).fetchall()
+
+        proj_rows = con.execute(
+            f"""
+            SELECT
+                r.project_id AS project_id,
+                COALESCE(p.alias, p.label, r.project_id) AS name,
+                SUM(r.model_requests) AS requests,
+                SUM(r.input_tokens + r.output_tokens + r.cache_read_tokens) AS tokens,
+                SUM(r.estimated_usd) AS estimated_usd
+            FROM daily_rollups r
+            LEFT JOIN projects p ON p.project_id = r.project_id
+            {r_where} {"AND" if r_where else "WHERE"} r.project_id != ''
+            GROUP BY r.project_id
+            ORDER BY estimated_usd DESC, tokens DESC
+            LIMIT 10
+            """,
+            r_params,
+        ).fetchall()
+
+        top_sess_rows = con.execute(
+            f"""
+            SELECT s.session_id, s.agent_id, s.primary_model, COALESCE(p.alias, p.label, s.project_id) AS project_name,
+                   s.duration_ms, s.model_requests, s.estimated_usd
+            FROM sessions s
+            LEFT JOIN projects p ON p.project_id = s.project_id
+            WHERE {"1=1" if include_simulated else "s.measurement != 'simulated'"}
+              {"AND s.agent_id = ?" if agent_id else ""}
+              {"AND s.project_id = ?" if project_id else ""}
+            ORDER BY COALESCE(s.estimated_usd, 0) DESC, s.started_at DESC
+            LIMIT 5
+            """,
+            [x for x in (agent_id, project_id) if x],
+        ).fetchall()
+
+        cov_row = con.execute(
+            f"""
+            SELECT
+                SUM(r.model_requests) AS total_tokenized,
+                SUM(r.priced_requests) AS priced_cnt
+            FROM daily_rollups r
+            {r_where}
+            """,
+            r_params,
+        ).fetchone()
 
         has_in = _has_non_null(con, where, params, "input_tokens")
         has_out = _has_non_null(con, where, params, "output_tokens")
@@ -356,6 +413,7 @@ def get_overview(
                 "provider": PricingRegistry.classify_provider(r["model"]),
                 "tier": PricingRegistry.classify_tier(r["model"]),
                 "requests": int(r["requests"]),
+                "pricedRequests": int(r["priced_requests"] or 0),
                 "inputTokens": int(r["input_tokens"]),
                 "outputTokens": int(r["output_tokens"]),
                 "cacheReadTokens": int(r["cache_read_tokens"]),
@@ -365,6 +423,46 @@ def get_overview(
             for r in model_rows
         ],
         "toolCategories": [{"category": str(r["cat"]), "count": int(r["cnt"])} for r in tool_rows],
+        "hourly": [
+            {
+                "hour": int(r["hour"]),
+                "requests": int(r["requests"]),
+                "tokens": int(r["tokens"]),
+                "estimatedUsd": round(float(r["estimated_usd"]), 4),
+            }
+            for r in hourly_rows
+        ],
+        "topProjects": [
+            {
+                "projectId": r["project_id"],
+                "name": r["name"],
+                "requests": int(r["requests"]),
+                "tokens": int(r["tokens"]),
+                "estimatedUsd": round(float(r["estimated_usd"]), 4),
+            }
+            for r in proj_rows
+        ],
+        "topSessions": [
+            {
+                "sessionId": r["session_id"],
+                "agentId": r["agent_id"],
+                "primaryModel": r["primary_model"],
+                "projectName": r["project_name"],
+                "durationMs": r["duration_ms"],
+                "modelRequests": int(r["model_requests"]),
+                "estimatedUsd": round(float(r["estimated_usd"]), 4) if r["estimated_usd"] is not None else None,
+            }
+            for r in top_sess_rows
+        ],
+        "pricingCoverage": {
+            "totalTokenizedRequests": int(cov_row["total_tokenized"] or 0),
+            "pricedRequests": int(cov_row["priced_cnt"] or 0),
+            "coverageShare": round(
+                int(cov_row["priced_cnt"] or 0) / int(cov_row["total_tokenized"]), 4
+            )
+            if int(cov_row["total_tokenized"] or 0) > 0
+            else None,
+        },
         "hasSimulatedData": sim_row is not None,
     }
 

@@ -1,4 +1,4 @@
-"""Deterministic rule-based insights engine (no LLM required)."""
+"""Deterministic rule-based insights engine with expandable calculation evidence (no LLM required)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,28 @@ def generate_insights(store: SQLiteStore, include_simulated: bool = False) -> li
     if totals["totalEvents"] == 0:
         return []
 
-    # 1. Period-over-period input token delta (last 7 days vs prior 7 days)
+    # 1. Cache utilization insight
+    inp = totals["inputTokens"]
+    cr = totals["cacheReadTokens"]
+    cw = totals["cacheWriteTokens"] or 0
+    if inp is not None and cr is not None and (inp + cr) > 0:
+        denom = inp + cr + cw
+        share = cr / denom
+        insights.append({
+            "id": "cache-utilization-summary",
+            "category": "efficiency",
+            "severity": "info" if share >= 0.5 else "medium",
+            "title": f"Cached input represented {share * 100:.1f}% of observed input context",
+            "evidence": f"{cr:,} cache-read tokens out of {denom:,} total input-side tokens.",
+            "metric": f"{share * 100:.1f}% cache hit",
+            "baseline": "50%+ healthy prefix reuse",
+            "confidence": "observed",
+            "link": "/context",
+            "recommendation": "High prefix cache reuse lowers API-equivalent input cost substantially compared with uncached prompts.",
+            "calculation": f"cacheRead ({cr:,}) / (uncachedInput ({inp:,}) + cacheRead ({cr:,}) + cacheWrite ({cw:,})) = {share:.4f}",
+        })
+
+    # 2. Period-over-period input token delta (last 7 days vs prior 7 days)
     today = dt.date.today()
     d_cur_start = (today - dt.timedelta(days=6)).isoformat()
     d_prev_start = (today - dt.timedelta(days=13)).isoformat()
@@ -34,16 +55,17 @@ def generate_insights(store: SQLiteStore, include_simulated: bool = False) -> li
                 "id": "period-input-delta",
                 "category": "trend",
                 "severity": "info" if pct < 25 else "medium",
-                "title": f"7-day input tokens {direction} by {abs(pct):.0f}%",
-                "evidence": f"Current 7d uncached input: {cur_in:,} tokens vs prior 7d baseline: {prev_in:,} tokens.",
+                "title": f"7-day uncached input tokens {direction} by {abs(pct):.0f}%",
+                "evidence": f"Last 7d: {cur_in:,} tokens vs prior 7d: {prev_in:,} tokens.",
                 "metric": f"{pct:+.1f}%",
                 "baseline": f"{prev_in:,} tokens (prior 7d)",
                 "confidence": "observed",
                 "link": "/",
-                "recommendation": "Review recent high-volume sessions to confirm whether context size or session count drove the shift.",
+                "recommendation": "Review recent high-volume sessions to confirm whether task complexity or context growth drove the change.",
+                "calculation": f"({cur_in:,} - {prev_in:,}) / {prev_in:,} = {pct:+.2f}%",
             })
 
-    # 2. Cost concentration (Pareto across sessions)
+    # 3. Cost concentration (Pareto across sessions)
     sessions = list_sessions(store, include_simulated=include_simulated, limit=200)["items"]
     costed = [s for s in sessions if (s["estimatedUsd"] or 0.0) > 0]
     total_est = sum(s["estimatedUsd"] or 0.0 for s in costed)
@@ -51,21 +73,41 @@ def generate_insights(store: SQLiteStore, include_simulated: bool = False) -> li
         top3 = costed[:3]
         top3_usd = sum(s["estimatedUsd"] or 0.0 for s in top3)
         share = top3_usd / total_est
-        if share >= 0.45:
+        if share >= 0.35:
+            top3_str = ", ".join(f"${s['estimatedUsd']:.2f}" for s in top3)
             insights.append({
                 "id": "session-cost-concentration",
                 "category": "cost",
                 "severity": "medium",
-                "title": f"Top 3 sessions account for {share * 100:.0f}% of estimated usage cost",
-                "evidence": f"${top3_usd:.2f} out of ${total_est:.2f} API-equivalent spend across {len(costed)} costed sessions.",
+                "title": f"Top 3 sessions accounted for {share * 100:.0f}% of estimated API expenditure",
+                "evidence": f"${top3_usd:.2f} out of ${total_est:.2f} across {len(costed)} priced sessions.",
                 "metric": f"{share * 100:.0f}% share",
                 "baseline": f"Mean ${total_est / len(costed):.2f} / session",
-                "confidence": "observed",
+                "confidence": "calculated",
                 "link": f"/sessions/{top3[0]['sessionId']}",
-                "recommendation": "Inspect the top session timeline to see which turns caused context or output spikes.",
+                "recommendation": "Open the Session Profiler to inspect where context window growth accelerated.",
+                "calculation": f"sum(top3: {top3_str}) / ${total_est:.2f} = {share * 100:.1f}%",
             })
 
-    # 3. Cache utilization comparison across projects
+    # 4. Expenditure per active coding hour & input:output ratio
+    active_hrs = (totals["activeTimeMs"] or 0) / 3_600_000.0
+    if active_hrs >= 0.5 and totals["estimatedUsd"] is not None:
+        usd_per_hr = totals["estimatedUsd"] / active_hrs
+        insights.append({
+            "id": "expenditure-per-hour",
+            "category": "cost",
+            "severity": "info",
+            "title": f"Estimated API rate of ${usd_per_hr:.2f} per active session hour",
+            "evidence": f"${totals['estimatedUsd']:.2f} API-equivalent across {active_hrs:.1f}h of active session spans.",
+            "metric": f"${usd_per_hr:.2f}/hr",
+            "baseline": "Observational session span rate",
+            "confidence": "calculated",
+            "link": "/costs",
+            "recommendation": "Compare this effective API hourly rate against flat monthly subscription plans in Cost Intelligence.",
+            "calculation": f"${totals['estimatedUsd']:.2f} / {active_hrs:.2f}h = ${usd_per_hr:.2f}/hr",
+        })
+
+    # 5. Cache utilization comparison across projects
     projects = [p for p in list_projects(store, include_simulated=include_simulated) if (p["inputTokens"] + p["cacheReadTokens"]) > 10_000]
     if len(projects) >= 2:
         rates = []
@@ -81,15 +123,16 @@ def generate_insights(store: SQLiteStore, include_simulated: bool = False) -> li
                 "category": "efficiency",
                 "severity": "medium",
                 "title": f"Lower cache utilization in {low_p['name']}",
-                "evidence": f"Cache hit share is {low_r * 100:.1f}% vs {median_r * 100:.1f}% median across your other projects.",
+                "evidence": f"Cache hit share is {low_r * 100:.1f}% vs {median_r * 100:.1f}% project median.",
                 "metric": f"{low_r * 100:.1f}% cache hit",
-                "baseline": f"{median_r * 100:.1f}% project median",
+                "baseline": f"{median_r * 100:.1f}% median",
                 "confidence": "observed",
                 "link": "/projects",
-                "recommendation": "Avoid frequent full-context resets or interleaved uncached file injections to preserve prompt prefixes.",
+                "recommendation": "Keep system/repo prefixes stable across turns to improve prompt cache hits.",
+                "calculation": f"{low_p['cacheReadTokens']:,} / ({low_p['inputTokens']:,} + {low_p['cacheReadTokens']:,}) = {low_r * 100:.1f}%",
             })
 
-    # 4. Context inefficiencies (repeated file reads / failures)
+    # 6. Context inefficiencies
     ctx = get_context_profile(store, include_simulated=include_simulated)
     for ineff in ctx["inefficiencies"][:2]:
         insights.append({
@@ -102,25 +145,26 @@ def generate_insights(store: SQLiteStore, include_simulated: bool = False) -> li
             "baseline": "0 occurrences target",
             "confidence": "observed",
             "link": "/context",
-            "recommendation": "Inspect the Context Profiler to locate the sessions and files driving redundant turns.",
+            "recommendation": "Inspect the Context Profiler to isolate redundant reads or error loops.",
+            "calculation": ineff["detail"],
         })
 
-    # 5. Model substitution opportunity
-    models = overview["models"]
-    frontier_usd = sum(m["estimatedUsd"] for m in models if m["tier"] == "frontier")
-    total_model_usd = sum(m["estimatedUsd"] for m in models)
-    if total_model_usd > 0 and frontier_usd / total_model_usd >= 0.60:
+    # 7. Unpriced model warning if coverage < 100%
+    cov = overview.get("pricingCoverage") or {}
+    if cov.get("totalTokenizedRequests", 0) > 0 and cov.get("pricedRequests", 0) < cov["totalTokenizedRequests"]:
+        unpriced = cov["totalTokenizedRequests"] - cov["pricedRequests"]
         insights.append({
-            "id": "routing-opportunity",
-            "category": "simulation",
-            "severity": "info",
-            "title": f"{frontier_usd / total_model_usd * 100:.0f}% of API-equivalent spend is on frontier models",
-            "evidence": f"${frontier_usd:.2f} of ${total_model_usd:.2f} went to frontier-tier models.",
-            "metric": f"${frontier_usd:.2f} frontier",
-            "baseline": "Mixed tier routing policy",
-            "confidence": "estimated",
-            "link": "/simulator",
-            "recommendation": "Use the Substitution Simulator to model routing simple/high-volume turns to standard, light, or local models.",
+            "id": "unpriced-models-coverage",
+            "category": "data_quality",
+            "severity": "medium",
+            "title": f"{cov['pricedRequests']:,} of {cov['totalTokenizedRequests']:,} tokenized requests have verified pricing",
+            "evidence": f"{unpriced:,} request(s) used unrecognized models and were kept unpriced rather than assigned fallback rates.",
+            "metric": f"{(cov['coverageShare'] or 0) * 100:.1f}% priced",
+            "baseline": "100% registry coverage",
+            "confidence": "observed",
+            "link": "/data-quality",
+            "recommendation": "Add custom pricing rules in Costs or Data Quality if you want those models valued.",
+            "calculation": f"{cov['pricedRequests']:,} / {cov['totalTokenizedRequests']:,} = {(cov['coverageShare'] or 0) * 100:.2f}%",
         })
 
     return insights

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from scanner.adapters.base import DiscoveryContext, ScanOptions
 from scanner.adapters.registry import build_compatibility_matrix, discover_all, scan_all
 from scanner.analysis.demo import seed_interactive_demo
+from scanner.analysis.explorer import get_data_quality, list_cost_events
 from scanner.analysis.insights import generate_insights
 from scanner.analysis.queries import (
     get_agents_comparison,
@@ -28,8 +29,16 @@ from scanner.analysis.queries import (
     list_projects,
     list_sessions,
 )
+from scanner.analysis.reports import (
+    ReportConfig,
+    build_report_data,
+    render_html,
+    render_markdown,
+    render_pdf_bytes,
+    render_zip_bundle,
+)
 from scanner.analysis.research import export_dataset, get_research_summary
-from scanner.analysis.simulator import get_cost_intelligence, simulate_workload_routing
+from scanner.analysis.simulator import compute_local_cloud_economics, get_cost_intelligence, simulate_workload_routing
 from scanner.discovery.watcher import LiveMonitor
 from scanner.pricing import PricingRegistry
 from scanner.schemas import ScanProgress
@@ -61,6 +70,13 @@ class SubscriptionRequest(BaseModel):
     provider: str
     planName: str
     monthlyUsd: float
+    billingCycle: str = "monthly"
+    currency: str = "USD"
+    taxRatePct: float = 0.0
+    fxRateToUsd: Optional[float] = None
+    startedAt: Optional[str] = None
+    endedAt: Optional[str] = None
+    allocationMethod: str = "none"
     notes: Optional[str] = None
 
 
@@ -71,6 +87,12 @@ class CustomPriceRequest(BaseModel):
     outputPer1M: float
     cacheReadPer1M: float = 0.0
     cacheWritePer1M: float = 0.0
+    currency: str = "USD"
+    source: str = "User custom price"
+
+
+class PricingImportRequest(BaseModel):
+    models: list[CustomPriceRequest]
 
 
 class SimulationRequest(BaseModel):
@@ -78,13 +100,74 @@ class SimulationRequest(BaseModel):
     frontierModel: str = "claude-opus-4-6"
     specializedModel: str = "deepseek-v3.2"
     localModel: str = "local-open-weight"
-    simpleShare: float = 0.45
-    specializedShare: float = 0.15
-    localShare: float = 0.10
+    simpleShare: float = 0.60
+    specializedShare: float = 0.25
+    localShare: float = 0.0
+    migratedShare: float = 1.0
+    outputVariation: float = 0.0
     fallbackRate: float = 0.08
     retryRate: float = 0.05
+    usageGrowth: float = 0.0
     cacheHitOverride: Optional[float] = None
+    dateFrom: Optional[str] = None
+    dateTo: Optional[str] = None
+    agentId: Optional[str] = None
+    projectId: Optional[str] = None
     includeSimulated: bool = False
+
+
+class EvaluationRequest(BaseModel):
+    modelId: str
+    taskSuccessRate: float
+    avgRetries: float = 0.0
+    sampleSize: int = 10
+    notes: Optional[str] = None
+
+
+class LocalEconomicsRequest(BaseModel):
+    serverName: str = "Ollama"
+    hardwareMode: str = "existing_hardware"
+    hardwarePurchaseUsd: float = 3999.0
+    depreciationMonths: int = 36
+    electricityUsdPerKwh: float = 0.16
+    systemWatts: float = 140.0
+    gpuRentalUsdPerHr: float = 0.0
+    measuredInputTps: Optional[float] = None
+    measuredOutputTps: Optional[float] = None
+    utilizationHoursPerDay: float = 6.0
+    maintenanceMonthlyUsd: float = 0.0
+    hostingMonthlyUsd: float = 0.0
+    monthlyInputTokens: int = 10_000_000
+    monthlyOutputTokens: int = 1_500_000
+    cloudReferenceUsdPerMonth: float = 150.0
+
+
+class LocalBenchmarkRequest(BaseModel):
+    id: str
+    serverName: str
+    modelId: str
+    hardwareName: str
+    inputTps: float
+    outputTps: float
+    watts: Optional[float] = None
+    notes: Optional[str] = None
+
+
+class ReportRequest(BaseModel):
+    template: str = "personal_usage"
+    period: str = "30d"
+    dateFrom: Optional[str] = None
+    dateTo: Optional[str] = None
+    agentId: Optional[str] = None
+    model: Optional[str] = None
+    projectId: Optional[str] = None
+    customTitle: Optional[str] = None
+    hideSensitiveProjects: bool = True
+    compact: bool = False
+    paperSize: str = "letter"
+    excludeSections: list[str] = []
+    includeSimulated: bool = False
+    zipFiles: list[str] = ["report.md", "report.pdf", "report.html", "usage.csv", "sessions.csv", "models.csv", "pricing.json", "methodology.md"]
 
 
 class BrandSettingsRequest(BaseModel):
@@ -357,25 +440,100 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
         return get_context_profile(store, session_id=sessionId, include_simulated=includeSimulated)
 
     @app.get("/api/costs")
-    def costs(includeSimulated: bool = Query(default=False)) -> dict[str, Any]:
-        return get_cost_intelligence(store, pricing=load_pricing(), include_simulated=includeSimulated)
+    def costs(
+        includeSimulated: bool = Query(default=False),
+        allocationMethod: Optional[str] = Query(default=None),
+    ) -> dict[str, Any]:
+        return get_cost_intelligence(
+            store,
+            pricing=load_pricing(),
+            include_simulated=includeSimulated,
+            allocation_method=allocationMethod,
+        )
+
+    @app.get("/api/costs/explorer")
+    def cost_explorer(
+        dateFrom: Optional[str] = Query(default=None),
+        dateTo: Optional[str] = Query(default=None),
+        agentId: Optional[str] = Query(default=None),
+        model: Optional[str] = Query(default=None),
+        provider: Optional[str] = Query(default=None),
+        projectId: Optional[str] = Query(default=None),
+        sessionId: Optional[str] = Query(default=None),
+        tokenCategory: Optional[str] = Query(default=None),
+        pricingConfidence: Optional[str] = Query(default=None),
+        billingMode: Optional[str] = Query(default=None),
+        sortBy: str = Query(default="estimated_usd"),
+        sortDir: str = Query(default="desc"),
+        includeSimulated: bool = Query(default=False),
+        limit: int = Query(default=50, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return list_cost_events(
+            store,
+            date_from=dateFrom,
+            date_to=dateTo,
+            agent_id=agentId,
+            model=model,
+            provider=provider,
+            project_id=projectId,
+            session_id=sessionId,
+            token_category=tokenCategory,
+            pricing_confidence=pricingConfidence,
+            billing_mode=billingMode,
+            sort_by=sortBy,
+            sort_dir=sortDir,
+            include_simulated=includeSimulated,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/data-quality")
+    def data_quality() -> dict[str, Any]:
+        return get_data_quality(store, pricing=load_pricing())
 
     @app.post("/api/costs/subscriptions")
     def upsert_subscription(req: SubscriptionRequest) -> dict[str, Any]:
         now = dt.datetime.now(dt.timezone.utc).isoformat()
+        reg = load_pricing()
+        fx = req.fxRateToUsd if req.fxRateToUsd is not None else float(reg.currency_rates.get(req.currency.upper(), 1.0))
         with store.connect() as con:
             con.execute(
                 """
-                INSERT INTO subscriptions(id, provider, plan_name, monthly_usd, notes, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO subscriptions(
+                    id, provider, plan_name, monthly_usd, billing_cycle, currency,
+                    tax_rate_pct, fx_rate_to_usd, started_at, ended_at, allocation_method, notes, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     provider = excluded.provider,
                     plan_name = excluded.plan_name,
                     monthly_usd = excluded.monthly_usd,
+                    billing_cycle = excluded.billing_cycle,
+                    currency = excluded.currency,
+                    tax_rate_pct = excluded.tax_rate_pct,
+                    fx_rate_to_usd = excluded.fx_rate_to_usd,
+                    started_at = excluded.started_at,
+                    ended_at = excluded.ended_at,
+                    allocation_method = excluded.allocation_method,
                     notes = excluded.notes,
                     updated_at = excluded.updated_at
                 """,
-                (req.id, req.provider, req.planName, req.monthlyUsd, req.notes, now),
+                (
+                    req.id,
+                    req.provider,
+                    req.planName,
+                    req.monthlyUsd,
+                    req.billingCycle,
+                    req.currency.upper(),
+                    req.taxRatePct,
+                    fx,
+                    req.startedAt,
+                    req.endedAt,
+                    req.allocationMethod,
+                    req.notes,
+                    now,
+                ),
             )
         return {"ok": True}
 
@@ -391,19 +549,48 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
         with store.connect() as con:
             con.execute(
                 """
-                INSERT INTO custom_prices(model_id, provider, input_per_1m, output_per_1m, cache_read_per_1m, cache_write_per_1m, effective_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO custom_prices(model_id, provider, input_per_1m, output_per_1m, cache_read_per_1m, cache_write_per_1m, currency, effective_date, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(model_id) DO UPDATE SET
                     provider = excluded.provider,
                     input_per_1m = excluded.input_per_1m,
                     output_per_1m = excluded.output_per_1m,
                     cache_read_per_1m = excluded.cache_read_per_1m,
                     cache_write_per_1m = excluded.cache_write_per_1m,
-                    effective_date = excluded.effective_date
+                    currency = excluded.currency,
+                    effective_date = excluded.effective_date,
+                    source = excluded.source
                 """,
-                (req.modelId, req.provider, req.inputPer1M, req.outputPer1M, req.cacheReadPer1M, req.cacheWritePer1M, today),
+                (req.modelId, req.provider, req.inputPer1M, req.outputPer1M, req.cacheReadPer1M, req.cacheWritePer1M, req.currency, today, req.source),
             )
         return {"ok": True}
+
+    @app.post("/api/pricing/import")
+    def import_pricing(req: PricingImportRequest) -> dict[str, Any]:
+        today = dt.date.today().isoformat()
+        with store.connect() as con:
+            for item in req.models:
+                con.execute(
+                    """
+                    INSERT INTO custom_prices(model_id, provider, input_per_1m, output_per_1m, cache_read_per_1m, cache_write_per_1m, currency, effective_date, source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(model_id) DO UPDATE SET
+                        provider = excluded.provider,
+                        input_per_1m = excluded.input_per_1m,
+                        output_per_1m = excluded.output_per_1m,
+                        cache_read_per_1m = excluded.cache_read_per_1m,
+                        cache_write_per_1m = excluded.cache_write_per_1m,
+                        currency = excluded.currency,
+                        effective_date = excluded.effective_date,
+                        source = excluded.source
+                    """,
+                    (item.modelId, item.provider, item.inputPer1M, item.outputPer1M, item.cacheReadPer1M, item.cacheWritePer1M, item.currency, today, item.source),
+                )
+        return {"imported": len(req.models)}
+
+    @app.post("/api/pricing/reprice")
+    def reprice_all() -> dict[str, Any]:
+        return store.reprice_events(load_pricing())
 
     @app.post("/api/simulate")
     def simulate(req: SimulationRequest) -> dict[str, Any]:
@@ -416,11 +603,209 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
             simple_share=req.simpleShare,
             specialized_share=req.specializedShare,
             local_share=req.localShare,
+            migrated_share=req.migratedShare,
+            output_variation=req.outputVariation,
             fallback_rate=req.fallbackRate,
             retry_rate=req.retryRate,
+            usage_growth=req.usageGrowth,
             cache_hit_override=req.cacheHitOverride,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            agent_id=req.agentId,
+            project_id=req.projectId,
             include_simulated=req.includeSimulated,
             pricing=load_pricing(),
+        )
+
+    @app.get("/api/evaluations")
+    def list_evaluations() -> dict[str, Any]:
+        with store.connect() as con:
+            rows = [dict(r) for r in con.execute("SELECT * FROM model_evaluations ORDER BY model_id").fetchall()]
+        return {"evaluations": rows}
+
+    @app.post("/api/evaluations")
+    def upsert_evaluation(req: EvaluationRequest) -> dict[str, Any]:
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        with store.connect() as con:
+            con.execute(
+                """
+                INSERT INTO model_evaluations(model_id, task_success_rate, avg_retries, sample_size, notes, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(model_id) DO UPDATE SET
+                    task_success_rate = excluded.task_success_rate,
+                    avg_retries = excluded.avg_retries,
+                    sample_size = excluded.sample_size,
+                    notes = excluded.notes,
+                    updated_at = excluded.updated_at
+                """,
+                (req.modelId, req.taskSuccessRate, req.avgRetries, req.sampleSize, req.notes, now),
+            )
+        return {"ok": True}
+
+    @app.post("/api/local/economics")
+    def local_economics(req: LocalEconomicsRequest) -> dict[str, Any]:
+        return compute_local_cloud_economics(
+            server_name=req.serverName,
+            hardware_mode=req.hardwareMode,
+            hardware_purchase_usd=req.hardwarePurchaseUsd,
+            depreciation_months=req.depreciationMonths,
+            electricity_usd_per_kwh=req.electricityUsdPerKwh,
+            system_watts=req.systemWatts,
+            gpu_rental_usd_per_hr=req.gpuRentalUsdPerHr,
+            measured_input_tps=req.measuredInputTps,
+            measured_output_tps=req.measuredOutputTps,
+            utilization_hours_per_day=req.utilizationHoursPerDay,
+            maintenance_monthly_usd=req.maintenanceMonthlyUsd,
+            hosting_monthly_usd=req.hostingMonthlyUsd,
+            monthly_input_tokens=req.monthlyInputTokens,
+            monthly_output_tokens=req.monthlyOutputTokens,
+            cloud_reference_usd_per_month=req.cloudReferenceUsdPerMonth,
+        )
+
+    @app.get("/api/local/benchmarks")
+    def list_benchmarks() -> dict[str, Any]:
+        with store.connect() as con:
+            rows = [dict(r) for r in con.execute("SELECT * FROM local_benchmarks ORDER BY measured_at DESC").fetchall()]
+        return {"benchmarks": rows}
+
+    @app.post("/api/local/benchmarks")
+    def add_benchmark(req: LocalBenchmarkRequest) -> dict[str, Any]:
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        with store.connect() as con:
+            con.execute(
+                """
+                INSERT INTO local_benchmarks(id, server_name, model_id, hardware_name, input_tps, output_tps, watts, measured_at, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    server_name = excluded.server_name,
+                    model_id = excluded.model_id,
+                    hardware_name = excluded.hardware_name,
+                    input_tps = excluded.input_tps,
+                    output_tps = excluded.output_tps,
+                    watts = excluded.watts,
+                    measured_at = excluded.measured_at,
+                    notes = excluded.notes
+                """,
+                (req.id, req.serverName, req.modelId, req.hardwareName, req.inputTps, req.outputTps, req.watts, now, req.notes),
+            )
+        return {"ok": True}
+
+    @app.post("/api/reports/preview")
+    def report_preview(req: ReportRequest) -> dict[str, Any]:
+        cfg = ReportConfig(
+            template=req.template,
+            period=req.period,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            agent_id=req.agentId,
+            model=req.model,
+            project_id=req.projectId,
+            custom_title=req.customTitle,
+            hide_sensitive_projects=req.hideSensitiveProjects,
+            compact=req.compact,
+            paper_size=req.paperSize,
+            exclude_sections=req.excludeSections,
+            include_simulated=req.includeSimulated,
+        )
+        data = build_report_data(store, cfg, pricing=load_pricing())
+        return {"markdown": render_markdown(data), "summary": data["overview"]["totals"], "title": data["title"], "generatedAt": data["generatedAt"]}
+
+    @app.post("/api/reports/pdf")
+    def report_pdf(req: ReportRequest) -> Response:
+        cfg = ReportConfig(
+            template=req.template,
+            period=req.period,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            agent_id=req.agentId,
+            model=req.model,
+            project_id=req.projectId,
+            custom_title=req.customTitle,
+            hide_sensitive_projects=req.hideSensitiveProjects,
+            compact=req.compact,
+            paper_size=req.paperSize,
+            exclude_sections=req.excludeSections,
+            include_simulated=req.includeSimulated,
+        )
+        data = build_report_data(store, cfg, pricing=load_pricing())
+        pdf_bytes = render_pdf_bytes(data, paper_size=req.paperSize)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="agentscope-{req.template}.pdf"'},
+        )
+
+    @app.post("/api/reports/markdown")
+    def report_markdown(req: ReportRequest) -> Response:
+        cfg = ReportConfig(
+            template=req.template,
+            period=req.period,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            agent_id=req.agentId,
+            model=req.model,
+            project_id=req.projectId,
+            custom_title=req.customTitle,
+            hide_sensitive_projects=req.hideSensitiveProjects,
+            compact=req.compact,
+            paper_size=req.paperSize,
+            exclude_sections=req.excludeSections,
+            include_simulated=req.includeSimulated,
+        )
+        data = build_report_data(store, cfg, pricing=load_pricing())
+        return Response(
+            content=render_markdown(data).encode("utf-8"),
+            media_type="text/markdown",
+            headers={"Content-Disposition": f'attachment; filename="agentscope-{req.template}.md"'},
+        )
+
+    @app.post("/api/reports/html")
+    def report_html(req: ReportRequest) -> Response:
+        cfg = ReportConfig(
+            template=req.template,
+            period=req.period,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            agent_id=req.agentId,
+            model=req.model,
+            project_id=req.projectId,
+            custom_title=req.customTitle,
+            hide_sensitive_projects=req.hideSensitiveProjects,
+            compact=req.compact,
+            paper_size=req.paperSize,
+            exclude_sections=req.excludeSections,
+            include_simulated=req.includeSimulated,
+        )
+        data = build_report_data(store, cfg, pricing=load_pricing())
+        return Response(
+            content=render_html(data).encode("utf-8"),
+            media_type="text/html",
+            headers={"Content-Disposition": f'attachment; filename="agentscope-{req.template}.html"'},
+        )
+
+    @app.post("/api/reports/zip")
+    def report_zip(req: ReportRequest) -> Response:
+        cfg = ReportConfig(
+            template=req.template,
+            period=req.period,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            agent_id=req.agentId,
+            model=req.model,
+            project_id=req.projectId,
+            custom_title=req.customTitle,
+            hide_sensitive_projects=req.hideSensitiveProjects,
+            compact=req.compact,
+            paper_size=req.paperSize,
+            exclude_sections=req.excludeSections,
+            include_simulated=req.includeSimulated,
+        )
+        data = build_report_data(store, cfg, pricing=load_pricing())
+        z_bytes = render_zip_bundle(data, req.zipFiles, paper_size=req.paperSize)
+        return Response(
+            content=z_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="agentscope-{req.template}-bundle.zip"'},
         )
 
     @app.get("/api/insights")
