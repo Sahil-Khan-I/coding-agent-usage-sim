@@ -1,17 +1,58 @@
-name: Synthetic tests
+name: AgentScope CI
+
 on: [push, pull_request]
+
 permissions:
   contents: read
+
 jobs:
-  test:
-    runs-on: ubuntu-22.04
+  python-tests:
+    name: Python (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python: ["3.9", "3.13"]
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -v
-      - run: python -m scripts.simulate --out-dir synthetic-report
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[analytics,dev]"
+      - name: Lint with ruff
+        run: ruff check scanner tests/unit tests/benchmarks
+      - name: Run legacy simulation tests
+        run: python -m unittest discover -s tests -v
+      - name: Run pytest unit & integration suite
+        run: pytest -v
+      - name: Run synthetic report smoke test
+        run: python -m scripts.simulate --out-dir synthetic-report
+
+  web-tests:
+    name: Web Observatory (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - name: Install workspace packages
+        run: pnpm install --frozen-lockfile || pnpm install
+      - name: Typecheck TypeScript packages
+        run: pnpm -r typecheck
+      - name: Run Vitest unit tests
+        run: pnpm --filter @agentscope/web test
+      - name: Build Next.js app
+        run: pnpm --filter @agentscope/web build
