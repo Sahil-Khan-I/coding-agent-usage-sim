@@ -15,16 +15,19 @@ interface PaletteItem {
 }
 
 const STATIC_PAGES: PaletteItem[] = [
-  { id: "nav-overview", kind: "page", label: "Overview", sub: "Primary usage observatory", href: "/" },
+  { id: "nav-overview", kind: "page", label: "Overview", sub: "Primary usage & cost observatory", href: "/" },
+  { id: "nav-explorer", kind: "page", label: "Cost Explorer", sub: "Request-level formulas & pricing provenance", href: "/explorer" },
+  { id: "nav-costs", kind: "page", label: "Subscriptions & Costs", sub: "Subscription economics, break-even & pricing registry", href: "/costs" },
+  { id: "nav-simulator", kind: "page", label: "Substitution Simulator", sub: "Hybrid model routing & task evaluations", href: "/simulator" },
+  { id: "nav-local", kind: "page", label: "Local vs Cloud Economics", sub: "Ollama, MLX, llama.cpp ownership & break-even", href: "/local" },
   { id: "nav-agents", kind: "page", label: "Agents", sub: "Side-by-side agent comparison & matrix", href: "/agents" },
   { id: "nav-sessions", kind: "page", label: "Sessions", sub: "Interactive session profiler & timelines", href: "/sessions" },
   { id: "nav-projects", kind: "page", label: "Projects", sub: "Repository grouping & git activity", href: "/projects" },
   { id: "nav-models", kind: "page", label: "Models", sub: "Model distribution & provider share", href: "/models" },
   { id: "nav-context", kind: "page", label: "Context Profiler", sub: "Window breakdown & inefficiency detectors", href: "/context" },
-  { id: "nav-costs", kind: "page", label: "Cost Intelligence", sub: "Actual vs API-equivalent vs subscriptions", href: "/costs" },
-  { id: "nav-simulator", kind: "page", label: "Simulator", sub: "Model routing policy & local economics", href: "/simulator" },
   { id: "nav-research", kind: "page", label: "Research Workspace", sub: "Distributions, clusters & Parquet/CSV export", href: "/research" },
-  { id: "nav-reports", kind: "page", label: "Shareable Reports", sub: "Privacy-safe PNG/SVG editorial cards", href: "/reports" },
+  { id: "nav-reports", kind: "page", label: "Reports & Share Cards", sub: "PDF, Markdown, ZIP bundles & PNG/SVG cards", href: "/reports" },
+  { id: "nav-dq", kind: "page", label: "Data Quality & Provenance", sub: "Pricing coverage, unknown models & parser health", href: "/data-quality" },
   { id: "nav-settings", kind: "page", label: "Settings", sub: "Scan scope, custom directories, privacy & reset", href: "/settings" },
   { id: "nav-onboarding", kind: "page", label: "Onboarding & Discovery", sub: "Consent & local agent discovery", href: "/onboarding" },
 ];

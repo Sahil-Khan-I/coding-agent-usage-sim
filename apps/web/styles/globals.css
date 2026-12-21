@@ -1,29 +1,29 @@
 @import "tailwindcss";
 
 :root {
-  --canvas: #f7f6f2;
+  --canvas: #f8f7f2;
   --surface: #ffffff;
-  --surface-raised: #fcfbf8;
-  --surface-inset: #efeee8;
+  --surface-raised: #fdfcf9;
+  --surface-inset: #f0efe8;
   --ink: #20231f;
-  --ink-muted: #666c65;
-  --ink-faint: #8c9289;
-  --border: #e0e3dc;
-  --border-strong: #c9cec3;
+  --ink-muted: #5b615a;
+  --ink-faint: #848a82;
+  --border: #e1e3dc;
+  --border-strong: #c8ccc2;
 
-  --sage: #dce9c9;
-  --sage-ink: #243d1a;
-  --peach: #f5d8bd;
-  --peach-ink: #5d300d;
-  --lavender: #e4ddf5;
-  --lavender-ink: #3c2b63;
-  --sky: #d5e7f2;
-  --sky-ink: #173d55;
-  --butter: #f4e8ad;
-  --butter-ink: #524208;
+  --sage: #bde8c8;
+  --sage-ink: #1a4027;
+  --peach: #f2b6a0;
+  --peach-ink: #5e2412;
+  --lavender: #d9d0f4;
+  --lavender-ink: #372863;
+  --sky: #bfd9f5;
+  --sky-ink: #153c63;
+  --butter: #f5e5a5;
+  --butter-ink: #544206;
 
-  --accent: #2c5e3f;
-  --accent-soft: #dce9c9;
+  --accent: #1f5c3a;
+  --accent-soft: #bde8c8;
   --accent-ink: #ffffff;
   --danger: #b43c2f;
   --danger-bg: #fbe9e7;
@@ -33,30 +33,30 @@
 }
 
 [data-theme="dark"] {
-  --canvas: #151714;
-  --surface: #1d201c;
-  --surface-raised: #242822;
-  --surface-inset: #121411;
-  --ink: #eceee9;
-  --ink-muted: #9da49b;
-  --ink-faint: #6f766d;
-  --border: #2c312a;
+  --canvas: #141613;
+  --surface: #1b1e1a;
+  --surface-raised: #222620;
+  --surface-inset: #10120f;
+  --ink: #edefe9;
+  --ink-muted: #a2a89f;
+  --ink-faint: #737a70;
+  --border: #2b3029;
   --border-strong: #3e453b;
 
-  --sage: #253820;
-  --sage-ink: #cfe5b4;
-  --peach: #422c19;
-  --peach-ink: #f7cfb0;
-  --lavender: #31284a;
-  --lavender-ink: #ded5f6;
-  --sky: #1b3445;
-  --sky-ink: #cbe3f3;
-  --butter: #3e3514;
-  --butter-ink: #f2e4a0;
+  --sage: #1f3c29;
+  --sage-ink: #bce8c7;
+  --peach: #47251a;
+  --peach-ink: #f6c4b2;
+  --lavender: #2f264a;
+  --lavender-ink: #ded6f7;
+  --sky: #1a334d;
+  --sky-ink: #c6dff7;
+  --butter: #403513;
+  --butter-ink: #f5e6aa;
 
-  --accent: #6ec48c;
-  --accent-soft: #253820;
-  --accent-ink: #111913;
+  --accent: #6ec98e;
+  --accent-soft: #1f3c29;
+  --accent-ink: #0f1a12;
   --danger: #ef7f72;
   --danger-bg: #3b1d19;
 
@@ -88,13 +88,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Tactile button system */
 .btn-tactile {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.45rem;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--ink);
@@ -134,15 +133,10 @@ body {
   border-color: transparent;
 }
 
-/* Editorial hairlines and surfaces */
 .panel-surface {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
-}
-
-.editorial-rule {
-  border-top: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 .pastel-pill {
@@ -162,7 +156,6 @@ body {
 .pill-sky { background: var(--sky); color: var(--sky-ink); }
 .pill-butter { background: var(--butter); color: var(--butter-ink); }
 
-/* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

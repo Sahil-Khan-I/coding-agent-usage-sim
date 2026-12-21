@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
-import { ArrowRight, Sparkles, AlertTriangle, ShieldCheck, Layers } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, Sparkles, ShieldCheck, Layers } from "lucide-react";
 import { formatDurationMs, formatPct, formatTokens, formatUsd } from "@agentscope/analytics";
 import { apiGet, apiPost, buildFilterQueryString } from "@/lib/api";
 import { useGlobalFilters } from "@/hooks/useGlobalFilters";
@@ -20,8 +20,6 @@ interface OverviewResponse {
     toolCalls: number;
     errors: number;
     retries: number;
-    errorRate: number | null;
-    retryRate: number | null;
     activeTimeMs: number;
     activeDays: number;
     longestStreak: number;
@@ -36,7 +34,6 @@ interface OverviewResponse {
   };
   daily: Array<{
     day: string;
-    sessions: number;
     requests: number;
     toolCalls: number;
     inputTokens: number;
@@ -44,15 +41,14 @@ interface OverviewResponse {
     cacheReadTokens: number;
     cacheWriteTokens: number;
     estimatedUsd: number;
-    actualUsd: number;
   }>;
+  hourly: Array<{ hour: number; requests: number; tokens: number; estimatedUsd: number }>;
   agents: Array<{
     agentId: string;
     sessions: number;
     activeDays: number;
     modelRequests: number;
     toolCalls: number;
-    errors: number;
     inputTokens: number | null;
     outputTokens: number | null;
     cacheReadTokens: number | null;
@@ -63,13 +59,24 @@ interface OverviewResponse {
     provider: string | null;
     tier: string;
     requests: number;
+    pricedRequests?: number;
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-    cacheWriteTokens: number;
     estimatedUsd: number;
   }>;
+  topProjects: Array<{ projectId: string; name: string; requests: number; tokens: number; estimatedUsd: number }>;
+  topSessions: Array<{
+    sessionId: string;
+    agentId: string;
+    primaryModel: string | null;
+    projectName: string | null;
+    durationMs: number | null;
+    modelRequests: number;
+    estimatedUsd: number | null;
+  }>;
   toolCategories: Array<{ category: string; count: number }>;
+  pricingCoverage: { totalTokenizedRequests: number; pricedRequests: number; coverageShare: number | null };
   hasSimulatedData: boolean;
 }
 
@@ -84,14 +91,57 @@ interface InsightItem {
   confidence: string;
   link: string;
   recommendation: string;
+  calculation?: string;
+}
+
+function groupPeriod(
+  daily: OverviewResponse["daily"],
+  resolution: "daily" | "weekly" | "monthly"
+) {
+  if (resolution === "daily") return daily;
+  const buckets = new Map<string, OverviewResponse["daily"][number]>();
+  for (const d of daily) {
+    let key = d.day;
+    if (resolution === "monthly") {
+      key = d.day.slice(0, 7);
+    } else if (resolution === "weekly") {
+      const dt = new Date(`${d.day}T00:00:00Z`);
+      const day = dt.getUTCDay() || 7;
+      dt.setUTCDate(dt.getUTCDate() - day + 1);
+      key = dt.toISOString().slice(0, 10);
+    }
+    const prev = buckets.get(key) || {
+      day: key,
+      requests: 0,
+      toolCalls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      estimatedUsd: 0,
+    };
+    prev.requests += d.requests;
+    prev.toolCalls += d.toolCalls;
+    prev.inputTokens += d.inputTokens;
+    prev.outputTokens += d.outputTokens;
+    prev.cacheReadTokens += d.cacheReadTokens;
+    prev.cacheWriteTokens += d.cacheWriteTokens;
+    prev.estimatedUsd += d.estimatedUsd;
+    buckets.set(key, prev);
+  }
+  return Array.from(buckets.values());
 }
 
 export function OverviewView() {
   const { filters, setFilters, linkWithFilters } = useGlobalFilters();
   const [data, setData] = useState<OverviewResponse | null>(null);
+  const [subMonthlyUsd, setSubMonthlyUsd] = useState<number>(0);
   const [insights, setInsights] = useState<InsightItem[]>([]);
+  const [expandedInsight, setExpandedInsight] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [chartMetric, setChartMetric] = useState<"tokens" | "cost" | "requests">("tokens");
+  const [resolution, setResolution] = useState<"daily" | "weekly" | "monthly">("daily");
+  const [chartMode, setChartMode] = useState<"expenditure" | "cumulative" | "tokens">("expenditure");
+  const [breakdownTab, setBreakdownTab] = useState<"models" | "agents" | "projects">("models");
   const [error, setError] = useState<string | null>(null);
 
   const fetchAll = useCallback(async () => {
@@ -106,6 +156,11 @@ export function OverviewView() {
     } finally {
       setLoading(false);
     }
+    apiGet<{ expenditure: { subscriptionMonthlyUsd: number } }>(
+      `/api/costs${filters.includeSimulated ? "?includeSimulated=true" : ""}`
+    )
+      .then((c) => setSubMonthlyUsd(c.expenditure.subscriptionMonthlyUsd || 0))
+      .catch(() => {});
     apiGet<{ insights: InsightItem[] }>(`/api/insights${filters.includeSimulated ? "?includeSimulated=true" : ""}`)
       .then((ins) => setInsights(ins.insights))
       .catch(() => {});
@@ -115,70 +170,122 @@ export function OverviewView() {
     fetchAll();
   }, [fetchAll]);
 
-  const trendOption = useMemo<EChartsOption>(() => {
-    const daily = data?.daily || [];
-    const days = daily.map((d) => d.day);
-    if (chartMetric === "cost") {
+  const expenditureOption = useMemo<EChartsOption>(() => {
+    const grouped = groupPeriod(data?.daily || [], resolution);
+    const labels = grouped.map((d) => d.day);
+
+    if (chartMode === "tokens") {
       return {
         tooltip: { trigger: "axis" },
-        grid: { left: 48, right: 16, top: 20, bottom: 28 },
-        xAxis: { type: "category", data: days, axisLine: { lineStyle: { color: "#c9cec3" } }, axisLabel: { color: "#666c65", fontSize: 11 } },
-        yAxis: { type: "value", splitLine: { lineStyle: { color: "#e0e3dc", type: "dashed" } }, axisLabel: { color: "#666c65", fontSize: 11, formatter: "${value}" } },
-        series: [
-          {
-            name: "API-equivalent USD",
-            type: "bar",
-            data: daily.map((d) => Number(d.estimatedUsd.toFixed(2))),
-            itemStyle: { color: "#2c5e3f", borderRadius: [4, 4, 0, 0] },
+        legend: { top: 0, right: 8, textStyle: { color: "#5b615a", fontSize: 11 } },
+        dataZoom: [{ type: "inside" }],
+        grid: { left: 56, right: 16, top: 32, bottom: 28 },
+        xAxis: { type: "category", data: labels, axisLabel: { color: "#5b615a", fontSize: 11 } },
+        yAxis: {
+          type: "value",
+          splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } },
+          axisLabel: {
+            color: "#5b615a",
+            fontSize: 11,
+            formatter: (v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1000 ? `${Math.round(v / 1000)}K` : `${v}`),
           },
+        },
+        series: [
+          { name: "Uncached input", type: "bar", stack: "t", data: grouped.map((d) => d.inputTokens), itemStyle: { color: "#1f5c3a" } },
+          { name: "Cache read", type: "bar", stack: "t", data: grouped.map((d) => d.cacheReadTokens), itemStyle: { color: "#79a8d8" } },
+          { name: "Output", type: "bar", stack: "t", data: grouped.map((d) => d.outputTokens), itemStyle: { color: "#dc8566", borderRadius: [3, 3, 0, 0] } },
         ],
       };
     }
-    if (chartMetric === "requests") {
+
+    if (chartMode === "cumulative") {
+      let running = 0;
+      const cumData = grouped.map((d) => {
+        running += d.estimatedUsd;
+        return Number(running.toFixed(2));
+      });
+      const series: EChartsOption["series"] = [
+        {
+          name: "Cumulative API-equivalent",
+          type: "line",
+          smooth: true,
+          data: cumData,
+          itemStyle: { color: "#1f5c3a" },
+          areaStyle: { color: "rgba(31,92,58,0.12)" },
+        },
+      ];
+      if (subMonthlyUsd > 0) {
+        series.push({
+          name: "Monthly subscription fee",
+          type: "line",
+          symbol: "none",
+          lineStyle: { type: "dashed", color: "#7a5ac8" },
+          data: grouped.map(() => subMonthlyUsd),
+        });
+      }
       return {
         tooltip: { trigger: "axis" },
-        grid: { left: 48, right: 16, top: 20, bottom: 28 },
-        xAxis: { type: "category", data: days, axisLine: { lineStyle: { color: "#c9cec3" } }, axisLabel: { color: "#666c65", fontSize: 11 } },
-        yAxis: { type: "value", splitLine: { lineStyle: { color: "#e0e3dc", type: "dashed" } }, axisLabel: { color: "#666c65", fontSize: 11 } },
-        series: [
-          {
-            name: "Model requests",
-            type: "bar",
-            stack: "act",
-            data: daily.map((d) => d.requests),
-            itemStyle: { color: "#5b8e7d" },
-          },
-          {
-            name: "Tool calls",
-            type: "bar",
-            stack: "act",
-            data: daily.map((d) => d.toolCalls),
-            itemStyle: { color: "#c98b5b", borderRadius: [4, 4, 0, 0] },
-          },
-        ],
+        legend: { top: 0, right: 8, textStyle: { color: "#5b615a", fontSize: 11 } },
+        dataZoom: [{ type: "inside" }],
+        grid: { left: 54, right: 16, top: 32, bottom: 28 },
+        xAxis: { type: "category", data: labels, axisLabel: { color: "#5b615a", fontSize: 11 } },
+        yAxis: { type: "value", splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } }, axisLabel: { color: "#5b615a", fontSize: 11, formatter: "${value}" } },
+        series,
       };
     }
+
+    // Period expenditure bars
+    const half = Math.floor(grouped.length / 2);
+    const prevSlice = half > 2 ? grouped.slice(0, half).map((d) => Number(d.estimatedUsd.toFixed(2))) : [];
+    const curSlice = half > 2 ? grouped.slice(half) : grouped;
     return {
       tooltip: { trigger: "axis" },
-      legend: { top: 0, right: 8, textStyle: { color: "#666c65", fontSize: 11 } },
-      grid: { left: 54, right: 16, top: 30, bottom: 28 },
-      xAxis: { type: "category", data: days, axisLine: { lineStyle: { color: "#c9cec3" } }, axisLabel: { color: "#666c65", fontSize: 11 } },
-      yAxis: {
-        type: "value",
-        splitLine: { lineStyle: { color: "#e0e3dc", type: "dashed" } },
-        axisLabel: {
-          color: "#666c65",
-          fontSize: 11,
-          formatter: (v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1000 ? `${Math.round(v / 1000)}K` : `${v}`),
-        },
-      },
+      legend: { top: 0, right: 8, textStyle: { color: "#5b615a", fontSize: 11 } },
+      dataZoom: [{ type: "inside" }],
+      grid: { left: 52, right: 16, top: 32, bottom: 28 },
+      xAxis: { type: "category", data: curSlice.map((d) => d.day), axisLabel: { color: "#5b615a", fontSize: 11 } },
+      yAxis: { type: "value", splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } }, axisLabel: { color: "#5b615a", fontSize: 11, formatter: "${value}" } },
       series: [
-        { name: "Uncached input", type: "bar", stack: "tok", data: daily.map((d) => d.inputTokens), itemStyle: { color: "#3d7a5a" } },
-        { name: "Cache read", type: "bar", stack: "tok", data: daily.map((d) => d.cacheReadTokens), itemStyle: { color: "#7eb0c9" } },
-        { name: "Output", type: "bar", stack: "tok", data: daily.map((d) => d.outputTokens), itemStyle: { color: "#d69458", borderRadius: [4, 4, 0, 0] } },
+        {
+          name: "API-equivalent USD",
+          type: "bar",
+          data: curSlice.map((d) => Number(d.estimatedUsd.toFixed(2))),
+          itemStyle: { color: "#1f5c3a", borderRadius: [4, 4, 0, 0] },
+        },
+        ...(prevSlice.length > 0
+          ? [
+              {
+                name: "Prior half comparison",
+                type: "line" as const,
+                smooth: true,
+                symbol: "none",
+                lineStyle: { type: "dotted" as const, color: "#848a82" },
+                data: curSlice.map((_, i) => prevSlice[i] ?? null),
+              },
+            ]
+          : []),
       ],
     };
-  }, [chartMetric, data]);
+  }, [chartMode, data, resolution, subMonthlyUsd]);
+
+  const hourlyOption = useMemo<EChartsOption>(() => {
+    const map = new Map((data?.hourly || []).map((h) => [h.hour, h]));
+    const hours = Array.from({ length: 24 }, (_, i) => i);
+    return {
+      tooltip: { trigger: "axis" },
+      grid: { left: 36, right: 10, top: 14, bottom: 22 },
+      xAxis: { type: "category", data: hours.map((h) => `${String(h).padStart(2, "0")}`), axisLabel: { color: "#5b615a", fontSize: 10 } },
+      yAxis: { type: "value", splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } }, axisLabel: { color: "#5b615a", fontSize: 10 } },
+      series: [
+        {
+          name: "Requests",
+          type: "bar",
+          data: hours.map((h) => map.get(h)?.requests || 0),
+          itemStyle: { color: "#79a8d8", borderRadius: [2, 2, 0, 0] },
+        },
+      ],
+    };
+  }, [data]);
 
   const handleLoadDemo = async () => {
     await apiPost("/api/demo/seed");
@@ -187,8 +294,44 @@ export function OverviewView() {
   };
 
   const t = data?.totals;
+  const cov = data?.pricingCoverage;
   const topAgent = data?.agents?.[0];
   const topModel = data?.models?.[0];
+
+  const breakdownRows = useMemo(() => {
+    if (!data) return [];
+    if (breakdownTab === "models") {
+      return data.models.slice(0, 6).map((m) => ({
+        key: m.model,
+        label: m.model,
+        sub: `${m.provider || "unknown"} · ${m.requests.toLocaleString()} reqs`,
+        usd: m.pricedRequests === 0 ? null : m.estimatedUsd,
+        volume: m.requests,
+        href: linkWithFilters(`/explorer?model=${encodeURIComponent(m.model)}`),
+      }));
+    }
+    if (breakdownTab === "agents") {
+      return data.agents.map((a) => ({
+        key: a.agentId,
+        label: a.agentId,
+        sub: `${a.sessions.toLocaleString()} sessions · ${a.modelRequests.toLocaleString()} reqs`,
+        usd: a.estimatedUsd,
+        volume: a.modelRequests,
+        href: linkWithFilters(`/explorer?agentId=${encodeURIComponent(a.agentId)}`),
+      }));
+    }
+    return data.topProjects.slice(0, 6).map((p) => ({
+      key: p.projectId,
+      label: p.name,
+      sub: `${p.requests.toLocaleString()} reqs · ${formatTokens(p.tokens)} tokens`,
+      usd: p.estimatedUsd,
+      volume: p.requests,
+      href: linkWithFilters(`/projects?project=${encodeURIComponent(p.projectId)}`),
+    }));
+  }, [breakdownTab, data, linkWithFilters]);
+
+  const maxBreakdownUsd = Math.max(0, ...breakdownRows.map((r) => r.usd || 0));
+  const maxBreakdownVol = Math.max(1, ...breakdownRows.map((r) => r.volume));
 
   return (
     <ShellFrame onScanCompleted={fetchAll}>
@@ -201,35 +344,47 @@ export function OverviewView() {
         </div>
       )}
 
-      {/* Editorial Hero Header */}
-      <section className="mb-8">
+      {/* Stage 1 & 2: Editorial Story Lead */}
+      <section className="mb-6">
         <div className="flex flex-wrap items-center gap-2 mb-2">
           <span className="pastel-pill pill-sage">
             <ShieldCheck className="w-3.5 h-3.5" />
-            Local-only telemetry
+            Observed locally · Zero cloud uploads
           </span>
+          {cov && cov.totalTokenizedRequests > 0 && (
+            <Link href="/data-quality" className="pastel-pill pill-sky hover:opacity-90">
+              Pricing coverage: {cov.pricedRequests.toLocaleString()}/{cov.totalTokenizedRequests.toLocaleString()} (
+              {formatPct(cov.coverageShare)})
+            </Link>
+          )}
           {filters.includeSimulated && (
             <span className="pastel-pill pill-butter">Includes simulated demo dataset</span>
           )}
         </div>
 
-        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] max-w-3xl">
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] max-w-4xl">
           {loading ? (
             "Loading your AI coding observatory..."
           ) : !t || t.totalEvents === 0 ? (
             "No observed agent telemetry in this filter window yet."
           ) : (
             <>
-              Across {t.sessions.toLocaleString()} sessions on {t.activeDays} active days,{" "}
-              {topAgent ? `${topAgent.agentId}` : "your agents"} led usage
-              {topModel ? ` with ${topModel.model}` : ""}.
+              {formatTokens((t.inputTokens || 0) + (t.outputTokens || 0) + (t.cacheReadTokens || 0))} tokens across{" "}
+              {t.sessions.toLocaleString()} sessions —{" "}
+              {t.estimatedUsd !== null && (t.estimatedUsd > 0 || (cov?.pricedRequests || 0) > 0)
+                ? `valued at ${formatUsd(t.estimatedUsd)} API-equivalent${
+                    subMonthlyUsd > 0 ? ` vs ${formatUsd(subMonthlyUsd)}/mo in subscriptions` : ""
+                  }`
+                : "API-equivalent unpriced for unrecognized models"}
+              .
             </>
           )}
         </h1>
 
-        <p className="mt-2 text-sm text-[var(--ink-muted)] max-w-2xl">
-          API-equivalent valuations use versioned public list prices to measure workload scale — subscription plans
-          bill separately and are tracked under Cost Intelligence.
+        <p className="mt-1.5 text-sm text-[var(--ink-muted)] max-w-3xl">
+          {topAgent ? `Primary volume from ${topAgent.agentId}` : ""}
+          {topModel ? ` (${topModel.model})` : ""}. Estimated API-equivalent values are kept strictly separate from
+          actual billed invoices ({formatUsd(t?.actualUsd)}) and subscription spend.
         </p>
 
         {!loading && (!t || t.totalEvents === 0) && (
@@ -237,7 +392,7 @@ export function OverviewView() {
             <div className="flex-1 min-w-[240px]">
               <div className="text-sm font-semibold">Start with real local logs or explore the simulated demo</div>
               <p className="text-xs text-[var(--ink-muted)] mt-1">
-                AgentScope never populates fake numbers silently. Run first-run discovery or seed an explicitly tagged simulated demo.
+                Run first-run discovery or seed an explicitly tagged simulated demo.
               </p>
             </div>
             <Link href="/onboarding" className="btn-tactile btn-tactile-primary">
@@ -253,209 +408,250 @@ export function OverviewView() {
 
       {t && t.totalEvents > 0 && (
         <>
-          {/* Coherent Editorial Metric Strip */}
-          <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border-y border-[var(--border)] bg-[var(--surface)] rounded-xl overflow-hidden mb-8">
+          {/* Compact Tabular Financial & Usage Strip */}
+          <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border border-[var(--border)] bg-[var(--surface)] rounded-xl overflow-hidden mb-6">
             {[
               {
-                label: "Uncached Input",
-                value: formatTokens(t.inputTokens),
-                sub: `${formatTokens(t.outputTokens)} output`,
+                label: "Observed Tokens",
+                value: formatTokens((t.inputTokens || 0) + (t.outputTokens || 0) + (t.cacheReadTokens || 0)),
+                sub: `${formatTokens(t.inputTokens)} uncached · ${formatTokens(t.outputTokens)} out`,
+                href: linkWithFilters("/context"),
               },
               {
-                label: "Cache Read / Write",
-                value: formatTokens(t.cacheReadTokens),
-                sub: t.cacheHitShare !== null ? `${formatPct(t.cacheHitShare)} hit share` : "Write: " + formatTokens(t.cacheWriteTokens),
-              },
-              {
-                label: "Reasoning Tokens",
-                value: formatTokens(t.reasoningTokens),
-                sub: "Where reported by logs",
+                label: "Cache Utilization",
+                value: formatPct(t.cacheHitShare),
+                sub: `${formatTokens(t.cacheReadTokens)} cache read`,
+                href: linkWithFilters("/context"),
               },
               {
                 label: "API-Equivalent",
                 value: formatUsd(t.estimatedUsd),
-                sub: t.actualUsd !== null ? `Actual billed: ${formatUsd(t.actualUsd)}` : "Actual bill: Unavailable",
+                sub: "List-price valuation",
+                href: linkWithFilters("/explorer"),
               },
               {
-                label: "Sessions & Calls",
+                label: "Actual Paid / Sub",
+                value: t.actualUsd !== null ? formatUsd(t.actualUsd) : subMonthlyUsd > 0 ? `${formatUsd(subMonthlyUsd)}/mo` : "Unavailable",
+                sub: t.actualUsd !== null ? "Recorded billing" : "Actual API bill: Unavailable",
+                href: linkWithFilters("/costs"),
+              },
+              {
+                label: "Sessions & Requests",
                 value: `${t.sessions.toLocaleString()}`,
                 sub: `${t.modelRequests.toLocaleString()} reqs · ${t.toolCalls.toLocaleString()} tools`,
+                href: linkWithFilters("/sessions"),
               },
               {
-                label: "Active Time & Errors",
+                label: "Active Span & Streak",
                 value: formatDurationMs(t.activeTimeMs),
-                sub: `${t.errors} errors · ${t.retries} retries`,
+                sub: `${t.activeDays} active days · ${t.longestStreak}d streak`,
+                href: linkWithFilters("/agents"),
               },
             ].map((m, idx) => (
-              <div
+              <Link
                 key={m.label}
-                className={`p-4 ${idx > 0 ? "border-t sm:border-t-0 sm:border-l border-[var(--border)]" : ""}`}
+                href={m.href}
+                className={`p-4 hover:bg-[var(--surface-inset)]/60 transition-colors ${
+                  idx > 0 ? "border-t sm:border-t-0 sm:border-l border-[var(--border)]" : ""
+                }`}
               >
-                <div className="text-[11.5px] font-medium text-[var(--ink-muted)] uppercase tracking-wider">
-                  {m.label}
-                </div>
-                <div className="mt-1.5 text-xl font-semibold num-tabular text-[var(--ink)]">{m.value}</div>
-                <div className="mt-1 text-xs text-[var(--ink-faint)] num-tabular">{m.sub}</div>
-              </div>
+                <div className="text-[11px] font-medium text-[var(--ink-muted)] uppercase tracking-wider">{m.label}</div>
+                <div className="mt-1 text-xl font-semibold num-tabular text-[var(--ink)]">{m.value}</div>
+                <div className="mt-0.5 text-[11px] text-[var(--ink-faint)] num-tabular truncate">{m.sub}</div>
+              </Link>
             ))}
           </section>
 
-          {/* Primary Trend Visualization + Insights */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-8">
+          {/* Stage 2 & 3: Large Interactive Expenditure Chart + Proportional Breakdown */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
             <section className="lg:col-span-8 panel-surface p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div>
-                  <h2 className="text-base font-semibold">Daily Usage Rhythm</h2>
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    {t.activeDays} active days · longest streak {t.longestStreak} days · {t.projects} projects · {t.models} models
-                  </p>
+                  <h2 className="text-base font-semibold">Expenditure &amp; Volume Trajectory</h2>
+                  <p className="text-xs text-[var(--ink-muted)]">Scroll or pinch chart to zoom · compare against prior half or subscription fee</p>
                 </div>
-                <div className="inline-flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-inset)]">
-                  {(["tokens", "cost", "requests"] as const).map((mode) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-inset)] text-xs">
+                    {(["daily", "weekly", "monthly"] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setResolution(r)}
+                        className={`px-2 py-1 rounded-md capitalize cursor-pointer ${
+                          resolution === r ? "bg-[var(--surface)] font-medium text-[var(--ink)]" : "text-[var(--ink-muted)]"
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="inline-flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-inset)] text-xs">
+                    {(
+                      [
+                        ["expenditure", "Period $"],
+                        ["cumulative", "Cumulative $"],
+                        ["tokens", "Tokens"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setChartMode(k)}
+                        className={`px-2 py-1 rounded-md cursor-pointer ${
+                          chartMode === k ? "bg-[var(--surface)] font-medium text-[var(--ink)]" : "text-[var(--ink-muted)]"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <EChart option={expenditureOption} height={280} />
+            </section>
+
+            {/* Compact Proportional Expenditure Bars */}
+            <section className="lg:col-span-4 panel-surface p-5 flex flex-col">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className="text-base font-semibold">Where Cost Originated</h2>
+                <div className="inline-flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-inset)] text-[11px]">
+                  {(["models", "agents", "projects"] as const).map((tab) => (
                     <button
-                      key={mode}
+                      key={tab}
                       type="button"
-                      onClick={() => setChartMetric(mode)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize cursor-pointer ${
-                        chartMetric === mode ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs" : "text-[var(--ink-muted)]"
+                      onClick={() => setBreakdownTab(tab)}
+                      className={`px-2 py-0.5 rounded capitalize cursor-pointer ${
+                        breakdownTab === tab ? "bg-[var(--surface)] font-medium text-[var(--ink)]" : "text-[var(--ink-muted)]"
                       }`}
                     >
-                      {mode}
+                      {tab}
                     </button>
                   ))}
                 </div>
               </div>
-              <EChart option={trendOption} height={280} />
+
+              <div className="space-y-3 flex-1">
+                {breakdownRows.length === 0 ? (
+                  <div className="text-xs text-[var(--ink-muted)] py-6">No breakdown records in window.</div>
+                ) : (
+                  breakdownRows.map((row) => (
+                    <Link key={row.key} href={row.href} className="block group">
+                      <div className="flex items-center justify-between text-xs mb-1">
+                        <span className="font-mono-tech font-medium truncate group-hover:text-[var(--accent)]">
+                          {row.label}
+                        </span>
+                        <span className="num-tabular font-semibold shrink-0 ml-2">
+                          {row.usd === null ? "Unpriced" : formatUsd(row.usd)}
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-[var(--surface-inset)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--accent)] transition-all"
+                          style={{
+                            width: `${Math.max(
+                              4,
+                              maxBreakdownUsd > 0 ? ((row.usd || 0) / maxBreakdownUsd) * 100 : (row.volume / maxBreakdownVol) * 100,
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="text-[11px] text-[var(--ink-faint)] mt-0.5">{row.sub}</div>
+                    </Link>
+                  ))
+                )}
+              </div>
+            </section>
+          </div>
+
+          {/* Stage 4: Top 5 Expensive Sessions & Projects + Hour-of-Day Activity + Expandable Insights */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
+            <section className="lg:col-span-6 panel-surface p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-base font-semibold">Top 5 Most Expensive Sessions</h2>
+                <Link href={linkWithFilters("/sessions")} className="text-xs text-[var(--accent)] hover:underline">
+                  All sessions →
+                </Link>
+              </div>
+              <div className="divide-y divide-[var(--border)]">
+                {data.topSessions.map((s) => (
+                  <Link
+                    key={s.sessionId}
+                    href={linkWithFilters(`/sessions/${encodeURIComponent(s.sessionId)}`)}
+                    className="py-2.5 flex items-center justify-between gap-3 hover:bg-[var(--surface-inset)]/50 px-1 rounded transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono-tech text-xs font-semibold truncate">{s.sessionId}</div>
+                      <div className="text-[11px] text-[var(--ink-muted)]">
+                        {s.agentId} · {s.projectName || "unassigned"} · {s.modelRequests} reqs · {formatDurationMs(s.durationMs)}
+                      </div>
+                    </div>
+                    <span className="num-tabular text-sm font-semibold shrink-0">{formatUsd(s.estimatedUsd)}</span>
+                  </Link>
+                ))}
+              </div>
             </section>
 
-            {/* Deterministic Insights Column */}
-            <section className="lg:col-span-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold">Deterministic Insights</h2>
-                <span className="text-[11px] text-[var(--ink-muted)]">Rule-based · Zero LLM</span>
-              </div>
-              {insights.length === 0 ? (
-                <div className="panel-surface p-4 text-xs text-[var(--ink-muted)]">
-                  Collect more multi-day sessions to surface comparative trends and cache baselines.
+            <section className="lg:col-span-6 panel-surface p-5">
+              <div className="flex items-center justify-between mb-2">
+                <div>
+                  <h2 className="text-base font-semibold">Hour-of-Day Activity</h2>
+                  <p className="text-xs text-[var(--ink-muted)]">Model requests by local hour (00–23)</p>
                 </div>
-              ) : (
-                insights.slice(0, 4).map((ins) => (
-                  <Link
-                    key={ins.id}
-                    href={linkWithFilters(ins.link)}
-                    className="panel-surface p-4 hover:border-[var(--border-strong)] transition-colors block"
-                  >
+                <Link href={linkWithFilters("/reports")} className="btn-tactile text-xs">
+                  <Layers className="w-3.5 h-3.5" />
+                  Export Report
+                </Link>
+              </div>
+              <EChart option={hourlyOption} height={190} />
+            </section>
+          </div>
+
+          {/* Expandable Evidence-Based Efficiency Insights */}
+          <section className="panel-surface p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-semibold">Evidence-Based Usage &amp; Efficiency Analysis</h2>
+              <span className="text-xs text-[var(--ink-muted)]">Deterministic · Click any insight for calculation</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {insights.slice(0, 6).map((ins) => {
+                const isOpen = expandedInsight === ins.id;
+                return (
+                  <div key={ins.id} className="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface-raised)]">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span
                         className={`pastel-pill ${
-                          ins.severity === "high"
-                            ? "pill-peach"
-                            : ins.severity === "medium"
-                              ? "pill-butter"
-                              : "pill-sky"
+                          ins.severity === "medium" ? "pill-butter" : ins.severity === "high" ? "pill-peach" : "pill-sky"
                         }`}
                       >
                         {ins.category}
                       </span>
-                      <span className="font-mono-tech text-xs font-semibold text-[var(--ink)]">{ins.metric}</span>
+                      <span className="font-mono-tech text-xs font-semibold">{ins.metric}</span>
                     </div>
-                    <div className="text-sm font-semibold text-[var(--ink)]">{ins.title}</div>
+                    <div className="text-sm font-semibold">{ins.title}</div>
                     <p className="text-xs text-[var(--ink-muted)] mt-1">{ins.evidence}</p>
-                    <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--ink-faint)]">
-                      <span>Baseline: {ins.baseline}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                    <div className="mt-2 flex items-center justify-between text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedInsight(isOpen ? null : ins.id)}
+                        className="inline-flex items-center gap-1 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                      >
+                        {isOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        {isOpen ? "Hide calculation" : "Show calculation"}
+                      </button>
+                      <Link href={linkWithFilters(ins.link)} className="text-[var(--accent)] hover:underline inline-flex items-center gap-1">
+                        Inspect <ArrowRight className="w-3 h-3" />
+                      </Link>
                     </div>
-                  </Link>
-                ))
-              )}
-            </section>
-          </div>
-
-          {/* Editorial Split: Agents & Models & Tool Categories */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section className="lg:col-span-6 panel-surface p-5">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-base font-semibold">Agents Breakdown</h2>
-                <Link href={linkWithFilters("/agents")} className="text-xs text-[var(--accent)] hover:underline">
-                  Compare side-by-side →
-                </Link>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-left text-xs text-[var(--ink-faint)] border-b border-[var(--border)]">
-                      <th className="pb-2 font-medium">Agent</th>
-                      <th className="pb-2 font-medium text-right">Sessions</th>
-                      <th className="pb-2 font-medium text-right">Tokens</th>
-                      <th className="pb-2 font-medium text-right">API-Equiv</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.agents.map((a) => {
-                      const tot =
-                        a.inputTokens !== null || a.outputTokens !== null
-                          ? (a.inputTokens || 0) + (a.outputTokens || 0) + (a.cacheReadTokens || 0)
-                          : null;
-                      return (
-                        <tr key={a.agentId} className="border-b border-[var(--border)] last:border-0">
-                          <td className="py-2.5 font-medium">{a.agentId}</td>
-                          <td className="py-2.5 text-right num-tabular">{a.sessions.toLocaleString()}</td>
-                          <td className="py-2.5 text-right num-tabular text-[var(--ink-muted)]">
-                            {formatTokens(tot)}
-                          </td>
-                          <td className="py-2.5 text-right num-tabular font-medium">
-                            {formatUsd(a.estimatedUsd)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <section className="lg:col-span-6 panel-surface p-5">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-base font-semibold">Models & Tool Behaviour</h2>
-                <Link href={linkWithFilters("/models")} className="text-xs text-[var(--accent)] hover:underline">
-                  Model details →
-                </Link>
-              </div>
-              <div className="space-y-2.5 mb-5">
-                {data.models.slice(0, 5).map((m) => (
-                  <div key={m.model} className="flex items-center justify-between text-sm">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono-tech text-xs truncate">{m.model}</span>
-                      <span className="pastel-pill pill-lavender capitalize">{m.tier}</span>
-                    </div>
-                    <div className="flex items-center gap-4 shrink-0 text-xs num-tabular">
-                      <span className="text-[var(--ink-muted)]">{m.requests.toLocaleString()} reqs</span>
-                      <span className="font-semibold">{formatUsd(m.estimatedUsd)}</span>
-                    </div>
+                    {isOpen && ins.calculation && (
+                      <div className="mt-2 p-2 rounded bg-[var(--surface-inset)] font-mono-tech text-[11px] text-[var(--ink-muted)]">
+                        {ins.calculation}
+                      </div>
+                    )}
                   </div>
-                ))}
-                {data.models.length === 0 && (
-                  <div className="text-xs text-[var(--ink-muted)]">No model-level records in this filter window.</div>
-                )}
-              </div>
-
-              {data.toolCategories.length > 0 && (
-                <div className="pt-4 border-t border-[var(--border)]">
-                  <div className="text-xs font-medium text-[var(--ink-muted)] mb-2 flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5" />
-                    Tool Execution Mix
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {data.toolCategories.map((tc) => (
-                      <span key={tc.category} className="pastel-pill pill-sky num-tabular">
-                        {tc.category}: {tc.count.toLocaleString()}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </section>
-          </div>
+                );
+              })}
+            </div>
+          </section>
         </>
       )}
     </ShellFrame>
