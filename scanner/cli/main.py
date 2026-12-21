@@ -1,0 +1,302 @@
+"""AgentScope CLI (`agentscope <command>`)."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+from scanner.adapters.base import DiscoveryContext, ScanOptions
+from scanner.adapters.registry import build_adapters, build_compatibility_matrix, discover_all, scan_all
+from scanner.analysis.queries import (
+    get_agents_comparison,
+    get_overview,
+    get_session_timeline,
+    list_projects,
+    list_sessions,
+)
+from scanner.analysis.research import export_dataset
+from scanner.analysis.simulator import simulate_workload_routing
+from scanner.security.guards import get_data_dir
+from scanner.storage.sqlite_store import SQLiteStore
+
+
+def _print_table(headers: list[str], rows: list[list[Any]]) -> None:
+    if not rows:
+        print("(no records)")
+        return
+    str_rows = [[str(c) for c in r] for r in rows]
+    widths = [max(len(headers[i]), *(len(r[i]) for r in str_rows)) for i in range(len(headers))]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    print("  ".join("-" * w for w in widths))
+    for r in str_rows:
+        print(fmt.format(*r))
+
+
+def _fmt_num(val: Optional[int]) -> str:
+    return "Unavailable" if val is None else f"{val:,}"
+
+
+def _fmt_usd(val: Optional[float]) -> str:
+    return "Unavailable" if val is None else f"${val:,.2f}"
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS, help="Override local SQLite data directory")
+    common.add_argument("--json", action="store_true", dest="as_json", default=argparse.SUPPRESS, help="Emit machine-readable JSON output")
+
+    parser = argparse.ArgumentParser(
+        prog="agentscope",
+        description="AgentScope local AI coding agent observatory CLI",
+        parents=[common],
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("discover", parents=[common], help="Discover installed local coding agents and capabilities")
+
+    p_scan = sub.add_parser("scan", parents=[common], help="Incrementally scan supported local coding agent logs")
+    p_scan.add_argument("--agent", action="append", help="Limit scan to specific agent ID(s)")
+    p_scan.add_argument("--include-content", action="store_true", help="Local opt-in prompt preview inspection")
+
+    sub.add_parser("status", parents=[common], help="Show local database, schema version, and ingestion totals")
+
+    p_usage = sub.add_parser("usage", parents=[common], help="Summarize observed usage")
+    p_usage.add_argument("--today", action="store_true", help="Filter to today")
+    p_usage.add_argument("--last", default=None, help="Filter window, e.g. 7d or 30d")
+    p_usage.add_argument("--include-simulated", action="store_true")
+
+    sub.add_parser("agents", parents=[common], help="Compare observed agent metrics")
+
+    p_sess = sub.add_parser("sessions", parents=[common], help="List imported sessions")
+    p_sess.add_argument("--limit", type=int, default=25)
+    p_sess.add_argument("--agent", default=None)
+
+    sub.add_parser("projects", parents=[common], help="List grouped projects")
+
+    p_inspect = sub.add_parser("inspect", parents=[common], help="Inspect timeline events for a session")
+    p_inspect.add_argument("session_id")
+
+    p_exp = sub.add_parser("export", parents=[common], help="Export anonymized dataset (json, csv, parquet)")
+    p_exp.add_argument("--format", default="json", choices=["json", "csv", "parquet"])
+    p_exp.add_argument("--out", type=Path, default=None)
+
+    p_sim = sub.add_parser("simulate", parents=[common], help="Simulate model substitution routing savings over observed usage")
+    p_sim.add_argument("--simple-model", default="gemini-2.5-flash")
+    p_sim.add_argument("--frontier-model", default="claude-opus-4-6")
+    p_sim.add_argument("--simple-share", type=float, default=0.45)
+
+    sub.add_parser("doctor", parents=[common], help="Diagnose adapters, permissions, and SQLite database health")
+
+    p_serve = sub.add_parser("serve", parents=[common], help="Run the local FastAPI service bound to 127.0.0.1")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=4318)
+    p_serve.add_argument("--no-watcher", action="store_true")
+
+    sub.add_parser("reset", parents=[common], help="Delete all imported local AgentScope data")
+
+    args = parser.parse_args(argv)
+    if not hasattr(args, "as_json"):
+        args.as_json = False
+    if not hasattr(args, "data_dir"):
+        args.data_dir = None
+    data_dir = get_data_dir(args.data_dir)
+    store = SQLiteStore(data_dir / "agentscope.db")
+
+    if args.command == "discover":
+        found = discover_all(store=store, ctx=DiscoveryContext())
+        if args.as_json:
+            print(json.dumps({"discovered": found, "matrix": build_compatibility_matrix()}, indent=2))
+            return 0
+        rows = [[f["agentId"], f["name"], f["rootPath"], f["capabilities"]["sessionHistory"], f["capabilities"]["inputTokens"]] for f in found]
+        _print_table(["Agent ID", "Name", "Root Path", "Sessions", "Input Tokens"], rows)
+        return 0
+
+    if args.command == "scan":
+        prog = scan_all(
+            store,
+            ctx=DiscoveryContext(),
+            options=ScanOptions(opt_in_content=bool(args.include_content)),
+            agent_ids=set(args.agent) if args.agent else None,
+        )
+        if args.as_json:
+            print(prog.model_dump_json(by_alias=True, indent=2))
+            return 0
+        print(
+            f"Scan {prog.status}: {prog.agents_discovered} agents, {prog.files_examined} files, "
+            f"{prog.sessions_imported} sessions touched, {prog.events_processed} events processed "
+            f"({prog.elapsed_ms}ms)"
+        )
+        return 0
+
+    if args.command == "status":
+        with store.connect() as con:
+            ev = con.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]
+            se = con.execute("SELECT COUNT(*) AS c FROM sessions").fetchone()["c"]
+            inst = con.execute("SELECT COUNT(*) AS c FROM installations").fetchone()["c"]
+        out = {
+            "dataDir": str(data_dir),
+            "dbPath": str(store.db_path),
+            "schemaVersion": store.get_schema_version(),
+            "installations": int(inst),
+            "sessions": int(se),
+            "events": int(ev),
+        }
+        if args.as_json:
+            print(json.dumps(out, indent=2))
+        else:
+            for k, v in out.items():
+                print(f"{k}: {v}")
+        return 0
+
+    if args.command == "usage":
+        date_from = None
+        date_to = None
+        today = dt.date.today()
+        if args.today:
+            date_from = today.isoformat()
+            date_to = today.isoformat()
+        elif args.last and args.last.endswith("d"):
+            days = max(1, int(args.last[:-1]))
+            date_from = (today - dt.timedelta(days=days - 1)).isoformat()
+            date_to = today.isoformat()
+        ov = get_overview(store, date_from=date_from, date_to=date_to, include_simulated=args.include_simulated)
+        if args.as_json:
+            print(json.dumps(ov, indent=2))
+            return 0
+        t = ov["totals"]
+        _print_table(
+            ["Metric", "Value"],
+            [
+                ["Sessions", _fmt_num(t["sessions"])],
+                ["Model requests", _fmt_num(t["modelRequests"])],
+                ["Tool calls", _fmt_num(t["toolCalls"])],
+                ["Input tokens", _fmt_num(t["inputTokens"])],
+                ["Output tokens", _fmt_num(t["outputTokens"])],
+                ["Cache read tokens", _fmt_num(t["cacheReadTokens"])],
+                ["API-equivalent cost", _fmt_usd(t["estimatedUsd"])],
+                ["Actual billed cost", _fmt_usd(t["actualUsd"])],
+            ],
+        )
+        return 0
+
+    if args.command == "agents":
+        res = get_agents_comparison(store)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        rows = [
+            [a["agentId"], a["sessions"], _fmt_num(a["totalTokens"]), _fmt_usd(a["estimatedUsd"]), a["errors"]]
+            for a in res["agents"]
+        ]
+        _print_table(["Agent", "Sessions", "Total Tokens", "Est. API USD", "Errors"], rows)
+        return 0
+
+    if args.command == "sessions":
+        res = list_sessions(store, agent_id=args.agent, limit=args.limit)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        rows = [
+            [
+                s["sessionId"],
+                s["agentId"],
+                s["primaryModel"] or "—",
+                s["modelRequests"],
+                s["toolCalls"],
+                _fmt_usd(s["estimatedUsd"]),
+            ]
+            for s in res["items"]
+        ]
+        _print_table(["Session ID", "Agent", "Model", "Reqs", "Tools", "Est. USD"], rows)
+        return 0
+
+    if args.command == "projects":
+        projs = list_projects(store)
+        if args.as_json:
+            print(json.dumps({"projects": projs}, indent=2))
+            return 0
+        rows = [[p["projectId"], p["name"], p["sessions"], p["agentsUsed"], _fmt_usd(p["estimatedUsd"])] for p in projs]
+        _print_table(["Project ID", "Name", "Sessions", "Agents", "Est. USD"], rows)
+        return 0
+
+    if args.command == "inspect":
+        tl = get_session_timeline(store, args.session_id)
+        if not tl:
+            print(f"Error: session '{args.session_id}' not found", file=sys.stderr)
+            return 1
+        if args.as_json:
+            print(json.dumps(tl, indent=2))
+            return 0
+        rows = [
+            [e["timestamp"], e["eventType"], e["model"] or "—", _fmt_num(e["tokens"]["input"]), _fmt_num(e["tokens"]["output"]), e["status"] or "ok"]
+            for e in tl["events"][:100]
+        ]
+        _print_table(["Timestamp", "Event", "Model", "In", "Out", "Status"], rows)
+        return 0
+
+    if args.command == "export":
+        data, _ = export_dataset(store, args.format, out_path=args.out)
+        if args.out:
+            print(f"Exported {args.format} dataset to {args.out}")
+        else:
+            sys.stdout.buffer.write(data)
+        return 0
+
+    if args.command == "simulate":
+        sim = simulate_workload_routing(
+            store,
+            simple_model=args.simple_model,
+            frontier_model=args.frontier_model,
+            simple_share=args.simple_share,
+        )
+        if args.as_json:
+            print(json.dumps(sim, indent=2))
+            return 0
+        pr = sim["policyResult"]
+        print(f"Baseline API-equivalent: {_fmt_usd(sim['observedVolume']['baselineEstimatedUsd'])}")
+        print(f"Simulated policy total:  {_fmt_usd(pr['simulatedTotalUsd'])}")
+        print(f"Estimated savings:       {_fmt_usd(pr['savingsUsd'])} ({pr['savingsShare'] * 100:.1f}%)")
+        print(f"Note: {sim['disclaimer']}")
+        return 0
+
+    if args.command == "doctor":
+        checks = []
+        ctx = DiscoveryContext()
+        for ad in build_adapters():
+            hc = ad.health_check(ctx)
+            checks.append(hc.model_dump(by_alias=True))
+        db_ok = store.get_schema_version() >= 1
+        if args.as_json:
+            print(json.dumps({"dbHealthy": db_ok, "schemaVersion": store.get_schema_version(), "adapters": checks}, indent=2))
+            return 0
+        print(f"SQLite WAL store: {'OK' if db_ok else 'ERROR'} (schema v{store.get_schema_version()}) at {store.db_path}")
+        _print_table(["Adapter", "Status", "Message"], [[c["agentId"], c["status"], c["message"]] for c in checks])
+        return 0
+
+    if args.command == "reset":
+        store.clear_all_data(keep_settings=True)
+        print("Cleared all imported AgentScope telemetry.")
+        return 0
+
+    if args.command == "serve":
+        import uvicorn
+        from scanner.api.server import create_app
+
+        host = args.host
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            print("Warning: binding AgentScope outside loopback is discouraged.", file=sys.stderr)
+        app = create_app(data_dir=data_dir, enable_watcher=not args.no_watcher)
+        uvicorn.run(app, host=host, port=args.port, log_level="info")
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
