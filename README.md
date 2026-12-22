@@ -6,10 +6,10 @@
 
 ## Quick Start (macOS / Linux)
 
-Install Python 3.11 or 3.13, Node.js 22, and pnpm 10. Then clone the AgentScope branch and run setup.
+Install Python 3.11 or 3.13, Node.js 22, and pnpm 10. Then clone the repository and run setup.
 
 ```zsh
-git clone --branch feat/agentscope-platform https://github.com/Sahil-Khan-I/coding-agent-usage-sim.git agentscope
+git clone https://github.com/Sahil-Khan-I/coding-agent-usage-sim.git agentscope
 cd agentscope
 bash scripts/bootstrap.sh
 ```
