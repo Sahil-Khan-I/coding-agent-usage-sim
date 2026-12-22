@@ -4,86 +4,70 @@
 
 > Evolved from `coding-agent-usage-sim` (MIT License). All synthetic simulation utilities (`scripts/simulate.py`, `tests/test_simulation.py`) are preserved and cleanly separated (`measurement="simulated"`) from observed local telemetry (`measurement="observed"`).
 
+## Quick Start (macOS / Linux)
+
+First-time setup (creates `.venv`, installs Python + frontend deps, checks DB migrations & ports):
+
+```zsh
+cd /Users/sahil/Desktop/agent-tokens
+bash scripts/bootstrap.sh
+```
+
+Start both the Python engine and the Next.js observatory with a single command (waits for `/api/health`, picks a free port automatically if `3000` or `4318` is busy, and stops both processes cleanly on `Ctrl+C`):
+
+```zsh
+cd /Users/sahil/Desktop/agent-tokens
+node scripts/dev.mjs --open
+```
+
+Or via npm / corepack:
+
+```zsh
+cd /Users/sahil/Desktop/agent-tokens
+npm run dev:open
+```
+
+Diagnose environment, dependencies, ports, Apple Silicon hardware, database integrity, and all 26 adapters:
+
+```zsh
+cd /Users/sahil/Desktop/agent-tokens
+.venv/bin/python -m scanner.cli.main doctor
+```
+
+Incremental or safe full re-index from CLI:
+
+```zsh
+cd /Users/sahil/Desktop/agent-tokens
+.venv/bin/python -m scanner.cli.main scan
+.venv/bin/python -m scanner.cli.main scan --full
+```
+
 ## Key Capabilities
 
-- **Local Discovery & Incremental Scanning**: Discovers installed coding agents across macOS, Linux, and Windows using read-only access and byte-offset/inode checkpoints (`Claude Code`, `Codex CLI`, `Gemini CLI`, `Hermes`, `Pi`, `Cursor`, `OpenCode`, `Antigravity`, `Cline`, `Roo Code`, `Kilo Code`, `Continue`, `GitHub Copilot`, `Windsurf`, `Aider`, `Amazon Q`, `OpenClaw`, `Amp`, `Kimi`, `Ollama`, `LM Studio`, `llama.cpp`, `vLLM`, `OpenRouter`, `LiteLLM`, `OpenAI-compatible JSONL`).
-- **Unified Event Model & Deduplication**: Normalizes events with `null` preserved for unavailable measurements, prevents double counting of cached tokens, cumulative counters, forked sessions, and streamed chunks, and tracks provenance per event.
-- **Interactive Observatory Web App (`apps/web`)**: Next.js App Router, strict TypeScript, Tailwind CSS, Motion, and Apache ECharts featuring:
-  - Editorial Overview with global date/agent/model/project filters, daily/weekly/monthly resolution, hour-of-day heatmap, expandable insight formulas, and `Cmd/Ctrl + K` command palette
-  - Request-level Cost Explorer (`/explorer`) with sorting, pagination, pricing provenance, and Markdown formula copy
-  - Side-by-side Agent Comparison & verified 13-capability Compatibility Matrix
-  - Interactive Session Explorer Profiler with nested subagent lanes, timeline zoom, cost-spike jump, and event inspector
-  - Project Intelligence with privacy-safe aliases, exclusion controls, and optional read-only Git log correlation
-  - Context Profiler with ECharts treemap, stacked context window chart, and inefficiency detectors
-  - Cost Intelligence & Subscription Economics distinguishing actual billed spend, API-equivalent valuation, multi-subscription break-even/allocation, local inference, and simulated runs
-  - Hybrid Model Substitution Simulator (with task-success evaluation metrics) & Local vs Cloud Hardware Economics (`/local`) with custom benchmark import
-  - Data Quality & Coverage audit (`/data-quality`) surfacing missing fields, unknown models, and registry freshness
-  - Research Workspace with anonymized CSV, JSON, and Apache Parquet exports (via DuckDB)
-  - Multi-page ReportLab PDF, GitHub Markdown, HTML, customizable ZIP bundles, and privacy-safe Shareable SVG/PNG Cards (`/reports`)
-- **Full CLI (`agentscope`)**: `discover`, `scan`, `status`, `usage`, `agents`, `sessions`, `projects`, `inspect`, `export`, `simulate`, `doctor`, `serve`, `reset`.
-
-## Installation & Quick Start
-
-### 1. Python Local Engine & CLI
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[analytics,dev]"
-
-# Check adapters & database health
-agentscope doctor
-
-# Discover and incrementally scan supported local agents
-agentscope discover
-agentscope scan
-agentscope usage --last 7d
-
-# Start the local loopback API service (127.0.0.1:4318)
-agentscope serve
-```
-
-### 2. Web Observatory (`apps/web`)
-
-```bash
-corepack pnpm install
-corepack pnpm dev
-```
-
-Open `http://127.0.0.1:3000` (visit `/onboarding` for the guided consent and discovery wizard).
-
-### 3. Legacy Synthetic Simulation (Zero Dependencies)
-
-```bash
-python3 -m unittest discover -s tests -v
-python3 -m scripts.simulate --out-dir synthetic-report
-```
-
-## Testing & Verification
-
-```bash
-# Python unit & FastAPI integration tests
-pytest -v
-
-# Linting
-ruff check scanner tests/unit tests/benchmarks
-
-# TypeScript typecheck, Next.js build, and Vitest
-corepack pnpm -r typecheck
-corepack pnpm --filter @agentscope/web build
-corepack pnpm --filter @agentscope/web test
-
-# Reproducible SQLite WAL benchmarks
-python -m tests.benchmarks.run_benchmarks --counts 10000 100000 1000000
-```
+- **Native-Style Shell (`apps/web`)**: Collapsible sidebar (`[` shortcut) grouped into **OBSERVE** (`Overview`, `Activity`, `Agents`, `Sessions`, `Projects`, `Models`), **UNDERSTAND** (`Context`, `Costs & Subs`, `Cost Explorer`, `Simulator`, `Local vs Cloud`, `Research`, `Notebooks`), and **MANAGE** (`Reports Studio`, `AI Wrapped`, `Data Sources`, `Data Quality`, `Settings`), plus `⌘K` command palette.
+- **High-Speed SQLite WAL Engine (Schema v3)**: Non-null rollup counters reduce `1,000,000`-event cold overview queries from `9.25 s` to **`107 ms`** (`86.5×` faster) and real `162k`-event cold queries from `493 ms` to **`1.88 ms`**.
+- **Verified Zero-Diff Token Accounting**: Codex CLI normalized deltas reconcile exactly (`0` token discrepancy across all 11 real local sessions; see [Reconciliation Report](docs/reconciliation.md)).
+- **Interactive Analytics**: Activity Calendar with day drilldown drawer, Cost Microscope audit drawer with Markdown/JSON formula copy, Cost Category Waterfall, Request-level Cost Explorer, Apple Silicon hardware detection in `/local`, Live Activity Stream, Data Sources transparency, Reports Studio (selectable-text ReportLab PDFs, GitHub Markdown, HTML, CSV, ZIP), AI Wrapped recap slides, and Research Notebooks.
 
 ## Documentation
 
 - [Architecture & Repository Audit](docs/architecture.md)
+- [Token Accounting Reconciliation](docs/reconciliation.md)
 - [Adapter Compatibility Matrix](docs/compatibility-matrix.md)
-- [Adapter Development Guide](docs/adapter-sdk.md)
+- [Reproducible Benchmarks (Before & After)](docs/benchmarks.md)
+- [Native macOS Desktop Packaging Plan](docs/desktop-packaging.md)
 - [Privacy & Security Model](docs/privacy-and-security.md)
-- [Reproducible Benchmarks](docs/benchmarks.md)
+
+## Testing
+
+```zsh
+.venv/bin/ruff check scanner tests/unit tests/benchmarks
+.venv/bin/pytest -v
+.venv/bin/python -m unittest discover -s tests -v
+npm run typecheck
+npm test
+npm run build
+```
 
 ## License
 

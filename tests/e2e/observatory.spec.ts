@@ -6,6 +6,7 @@ const SCREENSHOT_DIR = path.resolve(__dirname, "../../docs/screenshots");
 
 const ROUTES = [
   { name: "overview", path: "/" },
+  { name: "activity", path: "/activity" },
   { name: "explorer", path: "/explorer" },
   { name: "costs", path: "/costs" },
   { name: "simulator", path: "/simulator" },
@@ -16,7 +17,10 @@ const ROUTES = [
   { name: "models", path: "/models" },
   { name: "context", path: "/context" },
   { name: "research", path: "/research" },
+  { name: "notebooks", path: "/notebooks" },
   { name: "reports", path: "/reports" },
+  { name: "wrapped", path: "/wrapped" },
+  { name: "data-sources", path: "/data-sources" },
   { name: "data-quality", path: "/data-quality" },
   { name: "settings", path: "/settings" },
   { name: "onboarding", path: "/onboarding" },
@@ -73,8 +77,8 @@ test.describe("AgentScope Live Observatory Verification", () => {
     await page.keyboard.press("Escape");
 
     // Test Dark Theme toggle
-    const themeBtn = page.getByLabel("Toggle color theme");
-    if ((await themeBtn.count()) > 0) {
+    const themeBtn = page.getByLabel("Toggle color theme").first();
+    if (await themeBtn.isVisible()) {
       await themeBtn.click();
       await page.waitForTimeout(450);
       await page.screenshot({
