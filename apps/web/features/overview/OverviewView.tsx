@@ -9,6 +9,8 @@ import { apiGet, apiPost, buildFilterQueryString } from "@/lib/api";
 import { useGlobalFilters } from "@/hooks/useGlobalFilters";
 import { ShellFrame } from "@/components/ShellFrame";
 import { EChart } from "@/components/EChart";
+import { ActivityCalendar, type CalendarDay } from "@/components/ActivityCalendar";
+import { CostMicroscope, type CostMicroscopeData } from "@/components/CostMicroscope";
 
 interface OverviewResponse {
   totals: {
@@ -135,6 +137,8 @@ function groupPeriod(
 export function OverviewView() {
   const { filters, setFilters, linkWithFilters } = useGlobalFilters();
   const [data, setData] = useState<OverviewResponse | null>(null);
+  const [calDays, setCalDays] = useState<CalendarDay[]>([]);
+  const [microscope, setMicroscope] = useState<CostMicroscopeData | null>(null);
   const [subMonthlyUsd, setSubMonthlyUsd] = useState<number>(0);
   const [insights, setInsights] = useState<InsightItem[]>([]);
   const [expandedInsight, setExpandedInsight] = useState<string | null>(null);
@@ -163,6 +167,9 @@ export function OverviewView() {
       .catch(() => {});
     apiGet<{ insights: InsightItem[] }>(`/api/insights${filters.includeSimulated ? "?includeSimulated=true" : ""}`)
       .then((ins) => setInsights(ins.insights))
+      .catch(() => {});
+    apiGet<{ days: CalendarDay[] }>(`/api/activity/calendar${qs}`)
+      .then((c) => setCalDays(c.days))
       .catch(() => {});
   }, [filters]);
 
@@ -362,7 +369,7 @@ export function OverviewView() {
           )}
         </div>
 
-        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink)] max-w-4xl">
+        <h1 className="font-editorial text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--ink)] max-w-4xl leading-[1.15]">
           {loading ? (
             "Loading your AI coding observatory..."
           ) : !t || t.totalEvents === 0 ? (
@@ -408,32 +415,93 @@ export function OverviewView() {
 
       {t && t.totalEvents > 0 && (
         <>
-          {/* Compact Tabular Financial & Usage Strip */}
+          {/* Two Prominent Primary Metrics */}
+          <section className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+            <button
+              type="button"
+              onClick={() =>
+                setMicroscope({
+                  title: "Total Observed Token Consumption",
+                  subtitle: `${t.sessions.toLocaleString()} sessions · ${t.modelRequests.toLocaleString()} model requests`,
+                  inputTokens: t.inputTokens,
+                  cacheReadTokens: t.cacheReadTokens,
+                  cacheWriteTokens: t.cacheWriteTokens,
+                  outputTokens: t.outputTokens,
+                  reasoningTokens: t.reasoningTokens,
+                  estimatedUsd: t.estimatedUsd !== null && (cov?.pricedRequests || 0) > 0 ? t.estimatedUsd : null,
+                  pricingConfidence: (cov?.pricedRequests || 0) > 0 ? "registry" : "unavailable",
+                  recordsCount: t.modelRequests,
+                })
+              }
+              className="panel-surface p-5 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-faint)]">
+                1. Total Observed Consumption
+              </div>
+              <div className="font-editorial text-4xl sm:text-5xl font-semibold num-tabular mt-1">
+                {formatTokens((t.inputTokens || 0) + (t.outputTokens || 0) + (t.cacheReadTokens || 0))}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)] mt-1.5 font-mono-tech">
+                {formatTokens(t.inputTokens)} uncached · {formatTokens(t.cacheReadTokens)} cache read ({formatPct(t.cacheHitShare)}) · {formatTokens(t.outputTokens)} out
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setMicroscope({
+                  title: "Estimated API-Equivalent Expenditure",
+                  subtitle: `Registry pricing coverage: ${cov?.pricedRequests || 0}/${cov?.totalTokenizedRequests || 0}`,
+                  inputTokens: t.inputTokens,
+                  cacheReadTokens: t.cacheReadTokens,
+                  cacheWriteTokens: t.cacheWriteTokens,
+                  outputTokens: t.outputTokens,
+                  reasoningTokens: t.reasoningTokens,
+                  estimatedUsd: t.estimatedUsd !== null && (cov?.pricedRequests || 0) > 0 ? t.estimatedUsd : null,
+                  pricingConfidence: (cov?.pricedRequests || 0) > 0 ? "registry" : "unavailable",
+                  recordsCount: cov?.totalTokenizedRequests || t.modelRequests,
+                })
+              }
+              className="panel-surface p-5 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-faint)]">
+                2. API-Equivalent Value (click to audit)
+              </div>
+              <div className="font-editorial text-4xl sm:text-5xl font-semibold num-tabular mt-1">
+                {(cov?.pricedRequests || 0) === 0 ? "Unpriced" : formatUsd(t.estimatedUsd)}
+              </div>
+              <div className="text-xs text-[var(--ink-muted)] mt-1.5">
+                Actual billed API: {formatUsd(t.actualUsd)} · Subscriptions: {subMonthlyUsd > 0 ? `${formatUsd(subMonthlyUsd)}/mo` : "$0.00/mo"}
+              </div>
+            </button>
+          </section>
+
+          {/* Compact Tabular Secondary Strip */}
           <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border border-[var(--border)] bg-[var(--surface)] rounded-xl overflow-hidden mb-6">
             {[
               {
-                label: "Observed Tokens",
-                value: formatTokens((t.inputTokens || 0) + (t.outputTokens || 0) + (t.cacheReadTokens || 0)),
-                sub: `${formatTokens(t.inputTokens)} uncached · ${formatTokens(t.outputTokens)} out`,
+                label: "Uncached Input",
+                value: formatTokens(t.inputTokens),
+                sub: "Fresh prompt tokens",
                 href: linkWithFilters("/context"),
               },
               {
-                label: "Cache Utilization",
-                value: formatPct(t.cacheHitShare),
-                sub: `${formatTokens(t.cacheReadTokens)} cache read`,
+                label: "Cache Read",
+                value: formatTokens(t.cacheReadTokens),
+                sub: `${formatPct(t.cacheHitShare)} hit ratio`,
                 href: linkWithFilters("/context"),
               },
               {
-                label: "API-Equivalent",
-                value: formatUsd(t.estimatedUsd),
-                sub: "List-price valuation",
-                href: linkWithFilters("/explorer"),
+                label: "Output Tokens",
+                value: formatTokens(t.outputTokens),
+                sub: t.reasoningTokens !== null ? `${formatTokens(t.reasoningTokens)} reasoning` : "Generated tokens",
+                href: linkWithFilters("/models"),
               },
               {
-                label: "Actual Paid / Sub",
-                value: t.actualUsd !== null ? formatUsd(t.actualUsd) : subMonthlyUsd > 0 ? `${formatUsd(subMonthlyUsd)}/mo` : "Unavailable",
-                sub: t.actualUsd !== null ? "Recorded billing" : "Actual API bill: Unavailable",
-                href: linkWithFilters("/costs"),
+                label: "Error / Retry",
+                value: `${t.errors.toLocaleString()} / ${t.retries.toLocaleString()}`,
+                sub: "Observed events",
+                href: linkWithFilters("/sessions"),
               },
               {
                 label: "Sessions & Requests",
@@ -605,6 +673,12 @@ export function OverviewView() {
               <EChart option={hourlyOption} height={190} />
             </section>
           </div>
+
+          <div className="mb-6">
+            <ActivityCalendar days={calDays} includeSimulated={Boolean(filters.includeSimulated)} />
+          </div>
+
+          <CostMicroscope data={microscope} onClose={() => setMicroscope(null)} />
 
           {/* Expandable Evidence-Based Efficiency Insights */}
           <section className="panel-surface p-5">

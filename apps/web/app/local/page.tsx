@@ -36,7 +36,17 @@ interface BenchmarkRow {
   measured_at: string;
 }
 
+interface SystemInfo {
+  os: string;
+  chip: string;
+  appleSilicon: boolean;
+  memoryGb: number | null;
+  storageFreeGb: number | null;
+  detectedEngines: Array<{ id: string; name: string; status: string }>;
+}
+
 export default function LocalEconomicsPage() {
+  const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [serverName, setServerName] = useState("Ollama");
   const [hardwareMode, setHardwareMode] = useState("existing_hardware");
   const [purchaseUsd, setPurchaseUsd] = useState(3999);
@@ -91,6 +101,7 @@ export default function LocalEconomicsPage() {
 
   useEffect(() => {
     loadBenchmarks();
+    apiGet<SystemInfo>("/api/system").then(setSysInfo).catch(() => {});
   }, [loadBenchmarks]);
 
   const importBenchmark = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -134,7 +145,7 @@ export default function LocalEconomicsPage() {
     <ShellFrame>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Local vs Cloud Inference Economics</h1>
+          <h1 className="font-editorial text-3xl font-semibold tracking-tight">Local vs Cloud Inference Economics</h1>
           <p className="text-sm text-[var(--ink-muted)] mt-1">
             Compare Ollama, LM Studio, llama.cpp, MLX, and vLLM against cloud API expenditure. Never uses theoretical GPU FLOPS as measured throughput.
           </p>
@@ -145,6 +156,28 @@ export default function LocalEconomicsPage() {
           <input type="file" accept=".json" onChange={importBenchmark} className="hidden" />
         </label>
       </div>
+
+      {sysInfo && (
+        <section className="panel-surface p-4 mb-6 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="pastel-pill pill-mint">{sysInfo.appleSilicon ? "Apple Silicon detected" : "Local system"}</span>
+            <span className="font-semibold">{sysInfo.chip}</span>
+            <span className="text-[var(--ink-muted)]">
+              {sysInfo.memoryGb ? `${sysInfo.memoryGb} GB unified memory` : ""} · {sysInfo.os}
+              {sysInfo.storageFreeGb ? ` · ${sysInfo.storageFreeGb} GB free` : ""}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {sysInfo.detectedEngines.length > 0 ? (
+              sysInfo.detectedEngines.map((eng) => (
+                <span key={eng.id} className="pastel-pill pill-sky">{eng.name} detected</span>
+              ))
+            ) : (
+              <span className="text-[var(--ink-faint)]">No local runtime binary detected</span>
+            )}
+          </div>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
         <section className="lg:col-span-5 panel-surface p-5 space-y-3 text-xs">

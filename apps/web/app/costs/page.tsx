@@ -62,6 +62,10 @@ interface CostsResponse {
 export default function CostsPage() {
   const { filters } = useGlobalFilters();
   const [data, setData] = useState<CostsResponse | null>(null);
+  const [waterfall, setWaterfall] = useState<{
+    categories: Array<{ key: string; label: string; usd: number }>;
+    coverage: { requestCoverageShare: number | null; tokenCoverageShare: number | null; pricedRequests: number; tokenizedRequests: number };
+  } | null>(null);
   const [allocMethod, setAllocMethod] = useState("none");
 
   const [planProvider, setPlanProvider] = useState("openai");
@@ -85,6 +89,9 @@ export default function CostsPage() {
     if (allocMethod !== "none") sp.set("allocationMethod", allocMethod);
     const res = await apiGet<CostsResponse>(`/api/costs?${sp.toString()}`);
     setData(res);
+    apiGet<typeof waterfall>(`/api/costs/waterfall${filters.includeSimulated ? "?includeSimulated=true" : ""}`)
+      .then(setWaterfall)
+      .catch(() => {});
   }, [filters.includeSimulated, allocMethod]);
 
   useEffect(() => {
@@ -233,6 +240,30 @@ export default function CostsPage() {
           </div>
         ))}
       </section>
+
+      {waterfall && (
+        <section className="panel-surface p-5 mb-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-base font-semibold">Cost Category Waterfall &amp; Coverage</h2>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Request pricing coverage: {waterfall.coverage.requestCoverageShare == null ? "—" : `${(waterfall.coverage.requestCoverageShare * 100).toFixed(1)}%`}
+                {" · "}Token-weighted coverage: {waterfall.coverage.tokenCoverageShare == null ? "—" : `${(waterfall.coverage.tokenCoverageShare * 100).toFixed(1)}%`}
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            {waterfall.categories.map((cat) => (
+              <div key={cat.key} className="panel-subtle p-3">
+                <div className="text-[10px] uppercase font-semibold text-[var(--ink-faint)]">{cat.label}</div>
+                <div className="text-lg font-semibold num-tabular mt-1">
+                  {waterfall.coverage.pricedRequests === 0 ? "Unpriced" : `$${cat.usd.toFixed(2)}`}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Subscription Economics + Break-even Chart */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
