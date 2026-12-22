@@ -1,8 +1,10 @@
 # AgentScope
 
-**A local-first AI coding agent scanner, profiler, and usage observatory.**
+**A local dashboard and CLI for tracking AI coding agent usage and costs.**
 
-> Evolved from `coding-agent-usage-sim` (MIT License). All synthetic simulation utilities (`scripts/simulate.py`, `tests/test_simulation.py`) are preserved and cleanly separated (`measurement="simulated"`) from observed local telemetry (`measurement="observed"`).
+AgentScope imports usage records from supported tools such as Codex CLI, Claude Code, Gemini CLI, and Cursor into a local SQLite database. Explore sessions, compare token usage and estimated costs across agents and models, and export usage reports.
+
+Open the dashboard for interactive charts and session drilldowns, or use the CLI to scan logs and summarize activity from your terminal. Demo data is available in Onboarding.
 
 ## Quick Start (macOS / Linux)
 
@@ -58,7 +60,7 @@ npm --prefix apps/web test
 npm --prefix apps/web run build
 ```
 
-Generate a synthetic report in a temporary directory to try the CLI without importing agent logs.
+Generate a synthetic report in a temporary directory to try report generation without importing agent logs. AgentScope tracks simulated and observed usage separately.
 
 ```zsh
 report_dir="$(mktemp -d)"
