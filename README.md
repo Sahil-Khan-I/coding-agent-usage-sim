@@ -6,40 +6,28 @@
 
 ## Quick Start (macOS / Linux)
 
-First-time setup (creates `.venv`, installs Python + frontend deps, checks DB migrations & ports):
+Install Python 3.11 or 3.13, Node.js 22, and pnpm 10. Then clone the AgentScope branch and run setup.
 
 ```zsh
-cd /Users/sahil/Desktop/agent-tokens
+git clone --branch feat/agentscope-platform https://github.com/Sahil-Khan-I/coding-agent-usage-sim.git agentscope
+cd agentscope
 bash scripts/bootstrap.sh
 ```
 
-Start both the Python engine and the Next.js observatory with a single command (waits for `/api/health`, picks a free port automatically if `3000` or `4318` is busy, and stops both processes cleanly on `Ctrl+C`):
+From the repository root, start the Python engine and Next.js dashboard.
 
 ```zsh
-cd /Users/sahil/Desktop/agent-tokens
-node scripts/dev.mjs --open
-```
-
-Or via npm / corepack:
-
-```zsh
-cd /Users/sahil/Desktop/agent-tokens
 npm run dev:open
 ```
 
-Diagnose environment, dependencies, ports, Apple Silicon hardware, database integrity, and all 26 adapters:
+The launcher prints the dashboard URL and opens it in your browser. If a default port is busy, use the URL printed in the terminal. Open **Onboarding** to load demo data or import usage from your installed agents. Press `Ctrl+C` to stop the launcher.
+
+Run these commands to diagnose the local setup, import supported logs, and inspect recent usage.
 
 ```zsh
-cd /Users/sahil/Desktop/agent-tokens
 .venv/bin/python -m scanner.cli.main doctor
-```
-
-Incremental or safe full re-index from CLI:
-
-```zsh
-cd /Users/sahil/Desktop/agent-tokens
 .venv/bin/python -m scanner.cli.main scan
-.venv/bin/python -m scanner.cli.main scan --full
+.venv/bin/python -m scanner.cli.main usage --last 7d
 ```
 
 ## Key Capabilities
@@ -60,14 +48,32 @@ cd /Users/sahil/Desktop/agent-tokens
 
 ## Testing
 
+Run these checks from the repository root after setup.
+
 ```zsh
 .venv/bin/ruff check scanner tests/unit tests/benchmarks
-.venv/bin/pytest -v
-.venv/bin/python -m unittest discover -s tests -v
-npm run typecheck
-npm test
-npm run build
+.venv/bin/pytest -q
+pnpm -r typecheck
+npm --prefix apps/web test
+npm --prefix apps/web run build
 ```
+
+Generate a synthetic report in a temporary directory to try the CLI without importing agent logs.
+
+```zsh
+report_dir="$(mktemp -d)"
+.venv/bin/python -m scripts.simulate --out-dir "$report_dir"
+ls -lh "$report_dir"
+```
+
+For the browser walkthrough, run `npm start` in one terminal after building. Then run the following in a second terminal, using the dashboard URL printed by the launcher.
+
+```zsh
+npm --prefix apps/web exec -- playwright install chromium
+AGENTSCOPE_WEB_URL=http://127.0.0.1:3000 npm --prefix apps/web run test:e2e
+```
+
+Playwright walks through 19 dashboard routes on desktop and checks the Overview, Sessions, and Simulator layouts on tablet and mobile. The session profiler check runs when the Sessions table has an entry. Screenshots are saved under `apps/web/test-results/`.
 
 ## License
 

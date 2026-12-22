@@ -1,8 +1,4 @@
 import { test, expect } from "@playwright/test";
-import path from "node:path";
-import fs from "node:fs";
-
-const SCREENSHOT_DIR = path.resolve(__dirname, "../../docs/screenshots");
 
 const ROUTES = [
   { name: "overview", path: "/" },
@@ -27,8 +23,7 @@ const ROUTES = [
 ];
 
 test.describe("AgentScope Live Observatory Verification", () => {
-  test("desktop walkthrough, real data inspection, and screenshots", async ({ page }) => {
-    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  test("desktop walkthrough, session inspection, and screenshots", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     page.on("console", (msg) => {
@@ -50,7 +45,7 @@ test.describe("AgentScope Live Observatory Verification", () => {
       );
       expect(overflow, `Horizontal overflow on ${r.path}`).toBe(false);
       await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, `desktop-${r.name}.png`),
+        path: testInfo.outputPath(`desktop-${r.name}.png`),
         fullPage: false,
       });
     }
@@ -64,7 +59,7 @@ test.describe("AgentScope Live Observatory Verification", () => {
       await page.waitForTimeout(800);
       await expect(page.getByText("Event Inspector")).toBeVisible();
       await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, "desktop-session-profiler.png"),
+        path: testInfo.outputPath("desktop-session-profiler.png"),
         fullPage: false,
       });
     }
@@ -82,7 +77,7 @@ test.describe("AgentScope Live Observatory Verification", () => {
       await themeBtn.click();
       await page.waitForTimeout(450);
       await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, "desktop-overview-dark.png"),
+        path: testInfo.outputPath("desktop-overview-dark.png"),
         fullPage: false,
       });
       await themeBtn.click();
@@ -91,8 +86,7 @@ test.describe("AgentScope Live Observatory Verification", () => {
     expect(errors, `Console/page errors: ${errors.join("; ")}`).toEqual([]);
   });
 
-  test("tablet and mobile responsive layout checks", async ({ page }) => {
-    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  test("tablet and mobile responsive layout checks", async ({ page }, testInfo) => {
     for (const vp of [
       { name: "tablet", width: 768, height: 1024 },
       { name: "mobile", width: 390, height: 844 },
@@ -114,7 +108,7 @@ test.describe("AgentScope Live Observatory Verification", () => {
         );
         expect(overflow, `Overflow at ${vp.name} on ${r.path}`).toBe(false);
         await page.screenshot({
-          path: path.join(SCREENSHOT_DIR, `${vp.name}-${r.name}.png`),
+          path: testInfo.outputPath(`${vp.name}-${r.name}.png`),
           fullPage: false,
         });
       }
