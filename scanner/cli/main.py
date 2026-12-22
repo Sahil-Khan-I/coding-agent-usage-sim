@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from scanner.adapters.base import DiscoveryContext, ScanOptions
-from scanner.adapters.registry import build_adapters, build_compatibility_matrix, discover_all, scan_all
+from scanner.adapters.registry import backfill_history, build_adapters, build_compatibility_matrix, discover_all, scan_all
+from scanner.analysis.diagnostics import audit_pricing_coverage, run_integrity_audit
 from scanner.analysis.queries import (
     get_agents_comparison,
     get_overview,
@@ -18,8 +19,10 @@ from scanner.analysis.queries import (
     list_projects,
     list_sessions,
 )
+from scanner.analysis.reconciliation import reconcile_agents
 from scanner.analysis.research import export_dataset
 from scanner.analysis.simulator import simulate_workload_routing
+from scanner.pricing import PricingRegistry
 from scanner.security.guards import get_data_dir
 from scanner.storage.sqlite_store import SQLiteStore
 
@@ -93,6 +96,25 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_sim.add_argument("--simple-share", type=float, default=0.45)
 
     sub.add_parser("doctor", parents=[common], help="Diagnose adapters, permissions, and SQLite database health")
+
+    sub.add_parser("reconcile", parents=[common], help="Compare discovered historical source sessions against imported DB sessions")
+
+    sub.add_parser("models-audit", parents=[common], help="Audit observed models against the pricing registry")
+
+    p_bf = sub.add_parser("backfill", parents=[common], help="Safely backfill historical sessions without deleting existing data")
+    p_bf.add_argument("--agent", action="append", help="Limit backfill to specific agent ID(s)")
+    p_bf.add_argument("--from", dest="date_from", default=None, help="Filter earliest date (YYYY-MM-DD)")
+    p_bf.add_argument("--to", dest="date_to", default=None, help="Filter latest date (YYYY-MM-DD)")
+    p_bf.add_argument("--project", default=None, help="Limit backfill to a specific project ID")
+    p_bf.add_argument("--no-reprice", action="store_true", help="Skip repricing after backfill")
+
+    p_rep = sub.add_parser("reprice", parents=[common], help="Recalculate historical API-equivalent costs and rebuild rollups")
+    p_rep.add_argument("--agent", default=None, help="Limit repricing to a specific agent ID")
+    p_rep.add_argument("--unpriced-only", action="store_true", help="Only reprice currently unpriced events")
+
+    sub.add_parser("integrity", parents=[common], help="Run database integrity, rollup drift, and pricing coverage audit")
+
+    sub.add_parser("pricing-verify", parents=[common], help="Verify pricing registry entries and calculate sample checks")
 
     p_serve = sub.add_parser("serve", parents=[common], help="Run the local FastAPI service bound to 127.0.0.1")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -336,6 +358,117 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"SQLite WAL:    {'OK' if report['dbHealthy'] else 'ERROR'} (schema v{schema_v}, integrity={integrity}, {db_size_mb} MB) at {store.db_path}")
         print("")
         _print_table(["Adapter", "Status", "Message"], [[c["agentId"], c["status"], c["message"]] for c in checks])
+        return 0
+
+    if args.command == "reconcile":
+        res = reconcile_agents(store, ctx=DiscoveryContext())
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        rows = [
+            [
+                a["agentId"],
+                a["sourceFilesDiscovered"],
+                a["sourceSessionsDiscovered"],
+                a["sessionsImported"],
+                a["discrepancyCount"],
+                a["requestsWithTokens"],
+                a["requestsPriced"],
+                (a["earliestAvailableSession"] or "—")[:10],
+                (a["latestAvailableSession"] or "—")[:10],
+            ]
+            for a in res["agents"]
+        ]
+        _print_table(["Agent", "Files", "SrcSess", "DbSess", "Diff", "TokReqs", "Priced", "Earliest", "Latest"], rows)
+        return 0
+
+    if args.command == "models-audit":
+        res = audit_pricing_coverage(store)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        s = res["summary"]
+        print(
+            f"Pricing v{res['pricingVersion']}: {s['pricedRequests']}/{s['totalTokenizedRequests']} requests priced "
+            f"({s['requestCoveragePct']}%), {s['tokenWeightedIoCoveragePct']}% token-weighted I/O coverage"
+        )
+        rows = [
+            [
+                m["agentId"],
+                m["rawModel"] or "—",
+                m["provider"],
+                m["requests"],
+                _fmt_num(m["inputTokens"]),
+                _fmt_num(m["outputTokens"]),
+                _fmt_num(m["cacheReadTokens"]),
+                m["matchedPricingId"] or "—",
+                m["pricingStatus"],
+            ]
+            for m in res["models"]
+        ]
+        _print_table(["Agent", "Model", "Provider", "Reqs", "Input", "Output", "CacheRead", "MatchedID", "Status"], rows)
+        return 0
+
+    if args.command == "backfill":
+        res = backfill_history(
+            store,
+            ctx=DiscoveryContext(),
+            agent_ids=set(args.agent) if args.agent else None,
+            date_from=args.date_from,
+            date_to=args.date_to,
+            project_id=args.project,
+            reprice=not args.no_reprice,
+        )
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        print(
+            f"Backfill {res['status']}: discovered={res['discovered']}, inserted={res['inserted']}, "
+            f"updated={res['updated']}, skipped={res['skipped']}, rejected={res['rejected']}, "
+            f"sessions_touched={res['sessionsTouched']} in {res['elapsedMs']}ms"
+        )
+        return 0
+
+    if args.command == "reprice":
+        res = store.reprice_events(agent_id=args.agent, unpriced_only=bool(args.unpriced_only))
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        print(
+            f"Repriced {res['repriced']} requests ({res['unpriced']} unpriced remaining, {res['sessionsUpdated']} sessions updated). "
+            f"Priced requests: {res['beforePriced']} -> {res['afterPriced']}; "
+            f"Est. USD: {_fmt_usd(res['beforeEstimatedUsd'])} -> {_fmt_usd(res['afterEstimatedUsd'])}"
+        )
+        return 0
+
+    if args.command == "integrity":
+        res = run_integrity_audit(store)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        print(f"Healthy: {res['healthy']} | Sessions: {res['totalSessions']} | Duplicates: {res['duplicateSourceRecords']} | Orphans: {res['orphanEvents']}")
+        print(f"Totals: events=${res['eventsEstimatedUsd']:,.4f}, rollups=${res['rollupsEstimatedUsd']:,.4f}, sessions=${res['sessionsEstimatedUsd']:,.4f}")
+        cov = res["pricingCoverage"]
+        print(f"Coverage: {cov['pricedRequests']}/{cov['totalTokenizedRequests']} reqs ({cov['requestCoveragePct']}%), {cov['tokenWeightedIoCoveragePct']}% I/O tokens")
+        for f in res["findings"]:
+            print(f"  [{f['severity'].upper()}] {f['message']} -> {f['action']}")
+        return 0
+
+    if args.command == "pricing-verify":
+        reg = store.load_effective_pricing()
+        out = {
+            "version": reg.version,
+            "updatedAt": reg.updated_at,
+            "modelsCount": len(reg.models),
+            "customPricesCount": len(reg.custom_prices),
+            "overridesCount": len(reg.model_overrides),
+            "providers": sorted({m.get("provider") for m in reg.models if m.get("provider")}),
+        }
+        if args.as_json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(f"Pricing v{out['version']} ({out['updatedAt']}): {out['modelsCount']} models across {len(out['providers'])} providers")
+            print(f"Custom prices: {out['customPricesCount']}, Model overrides: {out['overridesCount']}")
         return 0
 
     if args.command == "reset":

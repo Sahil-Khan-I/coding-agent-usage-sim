@@ -366,6 +366,31 @@ class SQLiteStore:
                         self._ensure_column(con, "scan_runs", "diagnostics_json", "TEXT NOT NULL DEFAULT '[]'")
                         self._backfill_v3_daily_rollups(con)
                     con.execute("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)", (ver, now))
+            con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS model_overrides (
+                    raw_model TEXT PRIMARY KEY,
+                    target_model_id TEXT NOT NULL,
+                    provider TEXT,
+                    reason TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pricing_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pricing_version TEXT NOT NULL,
+                    before_priced INTEGER NOT NULL,
+                    after_priced INTEGER NOT NULL,
+                    unpriced_remaining INTEGER NOT NULL,
+                    before_estimated_usd REAL NOT NULL,
+                    after_estimated_usd REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
 
     def _backfill_v3_daily_rollups(self, con: sqlite3.Connection) -> None:
         existing_cnt = con.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]
@@ -784,47 +809,146 @@ class SQLiteStore:
 
         return {"inserted": inserted, "skipped": skipped, "sessions_touched": len(touched_sessions)}
 
-    def reprice_events(self, pricing: PricingRegistry) -> dict[str, int]:
+    def list_model_overrides(self) -> dict[str, dict[str, Any]]:
+        with self.connect() as con:
+            rows = con.execute("SELECT raw_model, target_model_id, provider, reason, created_at FROM model_overrides").fetchall()
+            return {r["raw_model"]: dict(r) for r in rows}
+
+    def upsert_model_override(
+        self, raw_model: str, target_model_id: str, provider: Optional[str] = None, reason: Optional[str] = None
+    ) -> None:
+        now = dt.datetime.now(tz=dt.timezone.utc).isoformat()
+        with self.connect() as con:
+            con.execute(
+                """
+                INSERT INTO model_overrides (raw_model, target_model_id, provider, reason, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(raw_model) DO UPDATE SET
+                    target_model_id=excluded.target_model_id,
+                    provider=excluded.provider,
+                    reason=excluded.reason,
+                    created_at=excluded.created_at
+                """,
+                (raw_model.strip().lower(), target_model_id.strip().lower(), provider, reason, now),
+            )
+
+    def delete_model_override(self, raw_model: str) -> None:
+        with self.connect() as con:
+            con.execute("DELETE FROM model_overrides WHERE raw_model = ?", (raw_model.strip().lower(),))
+
+    def load_effective_pricing(self, pricing: Optional[PricingRegistry] = None) -> PricingRegistry:
+        base = pricing or PricingRegistry.load()
+        with self.connect() as con:
+            cp_rows = con.execute("SELECT * FROM custom_prices").fetchall()
+            custom = {
+                r["model_id"].lower(): {
+                    "id": r["model_id"],
+                    "provider": r["provider"],
+                    "inputPer1M": r["input_per_1m"],
+                    "outputPer1M": r["output_per_1m"],
+                    "cacheReadPer1M": r["cache_read_per_1m"],
+                    "cacheWritePer1M": r["cache_write_per_1m"],
+                    "effectiveDate": r["effective_date"],
+                    "source": r["source"],
+                }
+                for r in cp_rows
+            }
+            ov_rows = con.execute("SELECT raw_model, target_model_id, provider, reason, created_at FROM model_overrides").fetchall()
+            overrides = {r["raw_model"].lower(): dict(r) for r in ov_rows}
+        return PricingRegistry(
+            {"version": base.version, "currency": base.currency, "updatedAt": base.updated_at, "models": base.models, "currencyRatesToUsd": base.currency_rates},
+            custom_prices={**base.custom_prices, **custom},
+            model_overrides={**base.model_overrides, **overrides},
+        )
+
+    def reprice_events(
+        self,
+        pricing: Optional[PricingRegistry] = None,
+        *,
+        agent_id: Optional[str] = None,
+        unpriced_only: bool = False,
+    ) -> dict[str, Any]:
         """Re-evaluate historical model_request events with current/historical pricing registry and rebuild rollups."""
+        eff_pricing = self.load_effective_pricing(pricing)
         updated = 0
         unpriced = 0
         touched_sessions: set[str] = set()
+        now = dt.datetime.now(tz=dt.timezone.utc).isoformat()
         with self.connect() as con:
-            rows = con.execute(
+            before_row = con.execute(
                 """
-                SELECT id, session_id, model, timestamp, input_tokens, output_tokens,
+                SELECT
+                    SUM(CASE WHEN estimated_usd IS NOT NULL THEN 1 ELSE 0 END) AS priced_cnt,
+                    SUM(COALESCE(estimated_usd, 0.0)) AS est_usd
+                FROM events WHERE event_type = 'model_request' AND measurement != 'simulated'
+                """
+            ).fetchone()
+            before_priced = int(before_row["priced_cnt"] or 0)
+            before_est = float(before_row["est_usd"] or 0.0)
+
+            clauses = ["event_type = 'model_request'", "(input_tokens IS NOT NULL OR output_tokens IS NOT NULL)"]
+            params: list[Any] = []
+            if agent_id:
+                clauses.append("agent_id = ?")
+                params.append(agent_id)
+            if unpriced_only:
+                clauses.append("estimated_usd IS NULL")
+
+            rows = con.execute(
+                f"""
+                SELECT id, session_id, provider, model, timestamp, input_tokens, output_tokens,
                        cache_read_tokens, cache_write_tokens, reasoning_tokens, metadata_json
                 FROM events
-                WHERE event_type = 'model_request' AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)
-                """
+                WHERE {' AND '.join(clauses)}
+                """,
+                params,
             ).fetchall()
 
             ev_updates = []
             for r in rows:
                 meta = json.loads(r["metadata_json"] or "{}")
                 ctx_sz = meta.get("contextSizeTokens")
-                calc = pricing.calculate(
-                    r["model"],
-                    input_tokens=int(r["input_tokens"] or 0),
-                    output_tokens=int(r["output_tokens"] or 0),
-                    cache_read_tokens=int(r["cache_read_tokens"] or 0),
-                    cache_write_tokens=int(r["cache_write_tokens"] or 0),
-                    reasoning_tokens=int(r["reasoning_tokens"] or 0),
-                    context_tokens=int(ctx_sz) if ctx_sz else None,
-                    event_timestamp=r["timestamp"],
-                )
-                meta["costCalculation"] = calc.to_metadata()
-                if calc.estimated_usd is None:
-                    unpriced += 1
-                else:
+                if r["provider"] == "local":
+                    calc_est = 0.0
+                    calc_ver = eff_pricing.version
+                    calc_conf = "exact"
+                    calc_mode = "local"
+                    calc_prov = "local"
+                    meta["costCalculation"] = {
+                        "provider": "local",
+                        "pricingConfidence": "exact",
+                        "billingMode": "local",
+                        "formula": "Local inference ($0.00)",
+                    }
                     updated += 1
+                else:
+                    calc = eff_pricing.calculate(
+                        r["model"],
+                        input_tokens=int(r["input_tokens"] or 0),
+                        output_tokens=int(r["output_tokens"] or 0),
+                        cache_read_tokens=int(r["cache_read_tokens"] or 0),
+                        cache_write_tokens=int(r["cache_write_tokens"] or 0),
+                        reasoning_tokens=int(r["reasoning_tokens"] or 0),
+                        context_tokens=int(ctx_sz) if ctx_sz else None,
+                        event_timestamp=r["timestamp"],
+                    )
+                    meta["costCalculation"] = calc.to_metadata()
+                    calc_est = calc.estimated_usd
+                    calc_ver = calc.pricing_version
+                    calc_conf = calc.pricing_confidence
+                    calc_mode = calc.billing_mode
+                    calc_prov = calc.provider
+                    if calc_est is None:
+                        unpriced += 1
+                    else:
+                        updated += 1
                 touched_sessions.add(r["session_id"])
                 ev_updates.append((
-                    calc.estimated_usd,
-                    calc.pricing_version,
-                    calc.pricing_confidence,
-                    calc.billing_mode,
-                    calc.provider,
+                    calc_est,
+                    calc_ver,
+                    calc_conf,
+                    calc_mode,
+                    calc_prov,
                     json.dumps(meta),
                     r["id"],
                 ))
@@ -839,11 +963,40 @@ class SQLiteStore:
                 ev_updates,
             )
 
-            # Rebuild daily_rollups with non-null counters
             self._backfill_v3_daily_rollups(con)
             self._recompute_sessions(con, touched_sessions)
+
+            after_row = con.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN estimated_usd IS NOT NULL THEN 1 ELSE 0 END) AS priced_cnt,
+                    SUM(COALESCE(estimated_usd, 0.0)) AS est_usd
+                FROM events WHERE event_type = 'model_request' AND measurement != 'simulated'
+                """
+            ).fetchone()
+            after_priced = int(after_row["priced_cnt"] or 0)
+            after_est = float(after_row["est_usd"] or 0.0)
+
+            con.execute(
+                """
+                INSERT INTO pricing_snapshots (
+                    pricing_version, before_priced, after_priced, unpriced_remaining,
+                    before_estimated_usd, after_estimated_usd, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (eff_pricing.version, before_priced, after_priced, unpriced, before_est, after_est, now),
+            )
         self.bump_cache_epoch()
-        return {"repriced": updated, "unpriced": unpriced, "sessionsUpdated": len(touched_sessions)}
+        return {
+            "repriced": updated,
+            "unpriced": unpriced,
+            "sessionsUpdated": len(touched_sessions),
+            "beforePriced": before_priced,
+            "afterPriced": after_priced,
+            "beforeEstimatedUsd": round(before_est, 4),
+            "afterEstimatedUsd": round(after_est, 4),
+            "pricingVersion": eff_pricing.version,
+        }
 
     def _recompute_sessions(self, con: sqlite3.Connection, session_ids: set[str]) -> None:
         if not session_ids:

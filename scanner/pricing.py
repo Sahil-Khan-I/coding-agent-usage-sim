@@ -51,8 +51,9 @@ class PricingRegistry:
         self,
         registry_data: dict[str, Any],
         custom_prices: Optional[dict[str, dict[str, Any]]] = None,
+        model_overrides: Optional[dict[str, dict[str, Any]]] = None,
     ):
-        self.version: str = str(registry_data.get("version") or "2026.12.2")
+        self.version: str = str(registry_data.get("version") or "2026.12.3")
         self.currency: str = str(registry_data.get("currency") or "USD")
         self.updated_at: str = str(registry_data.get("updatedAt") or "")
         self.models: list[dict[str, Any]] = list(registry_data.get("models") or [])
@@ -60,16 +61,18 @@ class PricingRegistry:
             registry_data.get("currencyRatesToUsd") or {"USD": 1.0}
         )
         self.custom_prices: dict[str, dict[str, Any]] = dict(custom_prices or {})
+        self.model_overrides: dict[str, dict[str, Any]] = dict(model_overrides or {})
 
     @classmethod
     def load(
         cls,
         path: Optional[Path] = None,
         custom_prices: Optional[dict[str, dict[str, Any]]] = None,
+        model_overrides: Optional[dict[str, dict[str, Any]]] = None,
     ) -> "PricingRegistry":
         p = path or DEFAULT_REGISTRY_PATH
         data = json.loads(p.read_text(encoding="utf-8"))
-        return cls(data, custom_prices=custom_prices)
+        return cls(data, custom_prices=custom_prices, model_overrides=model_overrides)
 
     @staticmethod
     def classify_provider(model: Optional[str]) -> str:
@@ -134,6 +137,13 @@ class PricingRegistry:
             spec = dict(self.custom_prices[m])
             return spec, "custom", spec.get("effectiveDate")
 
+        if m in self.model_overrides:
+            target = (self.model_overrides[m].get("target_model_id") or "").strip().lower()
+            if target and target != m:
+                ov_spec, ov_conf, ov_eff = self.resolve(target, event_timestamp=event_timestamp)
+                if ov_spec is not None:
+                    return ov_spec, "alias", ov_eff
+
         matched_entry: Optional[dict[str, Any]] = None
         match_kind = "unavailable"
         for entry in self.models:
@@ -195,8 +205,15 @@ class PricingRegistry:
         batch: bool = False,
         priority: bool = False,
         tool_charge_usd: float = 0.0,
+        reference_model: Optional[str] = None,
     ) -> CostCalculation:
         spec, confidence, eff_date = self.resolve(model, event_timestamp=event_timestamp)
+        if spec is None and reference_model:
+            ref_spec, _, ref_eff = self.resolve(reference_model, event_timestamp=event_timestamp)
+            if ref_spec is not None:
+                spec = ref_spec
+                confidence = "reference_scenario"
+                eff_date = ref_eff
         provider = spec.get("provider") if spec else self.classify_provider(model)
 
         tok_dict = {
