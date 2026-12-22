@@ -98,7 +98,7 @@ def sanitize_model_label(model: Optional[str]) -> Optional[str]:
         return None
     if "/" in m:
         m = m.split("/")[-1]
-    cleaned = re.sub(r"[^a-z0-9._-]", "", m)[:64]
+    cleaned = re.sub(r"[^a-z0-9._:-]", "", m)[:64]
     return cleaned or None
 
 

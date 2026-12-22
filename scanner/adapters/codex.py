@@ -1,11 +1,12 @@
-"""OpenAI Codex CLI adapter (~/.codex/sessions/**/*.jsonl, archived_sessions, config.toml)."""
+"""OpenAI Codex CLI adapter (~/.codex/sessions/**/*.jsonl, archived_sessions, state_5.sqlite, config.toml)."""
 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from scanner.adapters.base import (
     DiscoveryContext,
@@ -15,7 +16,13 @@ from scanner.adapters.base import (
     now_utc_iso,
     tool_category_to_event_type,
 )
-from scanner.parsers.readers import file_mtime_iso, parse_timestamp_iso, safe_count_entries, stream_jsonl_incremental
+from scanner.parsers.readers import (
+    file_mtime_iso,
+    open_sqlite_readonly,
+    parse_timestamp_iso,
+    safe_count_entries,
+    stream_jsonl_incremental,
+)
 from scanner.pricing import PricingRegistry
 from scanner.schemas import (
     AdapterHealth,
@@ -43,12 +50,17 @@ class CodexAdapter:
         self.pricing = pricing or PricingRegistry.load()
 
     def discover(self, ctx: DiscoveryContext) -> list[AgentInstallation]:
-        root = ctx.home / ".codex"
+        env_home = ctx.env.get("CODEX_HOME") or os.environ.get("CODEX_HOME")
         candidates: list[Path] = []
-        if root.exists():
+        if env_home:
+            ep = Path(env_home).expanduser()
+            if ep.exists():
+                candidates.append(ep)
+        root = ctx.home / ".codex"
+        if root.exists() and root not in candidates:
             candidates.append(root)
         for d in ctx.custom_dirs:
-            if (d / "sessions").exists() or d.name == ".codex":
+            if ((d / "sessions").exists() or (d / "archived_sessions").exists() or d.name == ".codex") and d not in candidates:
                 candidates.append(d)
 
         if not candidates:
@@ -113,13 +125,59 @@ class CodexAdapter:
         new_files_cp: dict[str, FileCheckpoint] = dict(cp.files)
 
         files: list[Path] = []
+        sqlite_dbs: list[Path] = []
         for dp in installation.data_paths:
             base = Path(dp)
             if not base.is_dir():
                 continue
-            sdir = base / "sessions" if (base / "sessions").is_dir() else base
-            if sdir.exists():
-                files.extend(sdir.rglob("*.jsonl"))
+            for sub_name in ("sessions", "archived_sessions"):
+                sdir = base / sub_name
+                if sdir.is_dir():
+                    files.extend(sdir.rglob("*.jsonl"))
+            if not (base / "sessions").is_dir() and not (base / "archived_sessions").is_dir():
+                files.extend(base.rglob("*.jsonl"))
+            for db_name in ("state_5.sqlite", "state_4.sqlite", "state.sqlite"):
+                dbp = base / db_name
+                if dbp.is_file():
+                    sqlite_dbs.append(dbp)
+
+        # Load thread metadata from Codex state_*.sqlite (read-only) for model fallback & missing-rollout historical sessions
+        threads_by_id: dict[str, dict[str, Any]] = {}
+        threads_by_rollout: dict[str, dict[str, Any]] = {}
+        parent_edges: dict[str, str] = {}
+        for dbp in sqlite_dbs:
+            con = open_sqlite_readonly(dbp)
+            if not con:
+                continue
+            try:
+                cur = con.cursor()
+                tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "thread_spawn_edges" in tables:
+                    for p_tid, c_tid in cur.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"):
+                        if p_tid and c_tid:
+                            parent_edges[str(c_tid)] = str(p_tid)
+                if "threads" in tables:
+                    cols = {r[1] for r in cur.execute("PRAGMA table_info(threads)").fetchall()}
+                    want = [
+                        c for c in (
+                            "id", "rollout_path", "created_at", "updated_at", "source",
+                            "model_provider", "cwd", "tokens_used", "archived", "archived_at",
+                            "cli_version", "model", "reasoning_effort", "originator",
+                        )
+                        if c in cols
+                    ]
+                    if "id" in want:
+                        for row in cur.execute(f"SELECT {', '.join(want)} FROM threads"):
+                            rec = dict(zip(want, row))
+                            tid = str(rec["id"])
+                            threads_by_id[tid] = rec
+                            rp = rec.get("rollout_path")
+                            if rp:
+                                threads_by_rollout[str(Path(str(rp)).name)] = rec
+            except Exception:
+                pass
+            finally:
+                con.close()
 
         seen_paths: set[Path] = set()
         dedup_files: list[Path] = []
@@ -148,12 +206,27 @@ class CodexAdapter:
                 or {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
             )
             prev_total_sum = int(state.get("prev_total_sum") or 0)
-            session_model: Optional[str] = state.get("session_model")
+            thread_rec = threads_by_rollout.get(jf.name)
+            session_model: Optional[str] = state.get("session_model") or (
+                sanitize_model_label(str(thread_rec["model"])) if thread_rec and thread_rec.get("model") else None
+            )
+            model_res_method = "session_metadata" if session_model else "unknown"
             project_id: Optional[str] = state.get("project_id")
             project_label: Optional[str] = state.get("project_label")
+            if not project_id and thread_rec and thread_rec.get("cwd"):
+                project_id = hash_project_id(str(thread_rec["cwd"]))
+                project_label = safe_project_label(str(thread_rec["cwd"]))
             session_mode: str = str(state.get("session_mode") or "interactive")
             effort: Optional[str] = state.get("effort")
             sess_id = f"codex_{jf.stem}"
+            parent_sess_id: Optional[str] = None
+            if thread_rec and str(thread_rec["id"]) in parent_edges:
+                ptid = parent_edges[str(thread_rec["id"])]
+                pt_rec = threads_by_id.get(ptid)
+                if pt_rec and pt_rec.get("rollout_path"):
+                    parent_sess_id = f"codex_{Path(str(pt_rec['rollout_path'])).stem}"
+                else:
+                    parent_sess_id = f"codex_{ptid}"
             latest_ts = file_mtime_iso(jf) or now_utc_iso()
 
             for offset, obj in rec_iter:
@@ -202,6 +275,7 @@ class CodexAdapter:
                         break
                     if p.get("model"):
                         session_model = sanitize_model_label(str(p["model"]))
+                        model_res_method = "exact"
                     if p.get("effort"):
                         effort = str(p["effort"]).lower()
                 elif t == "response_item":
@@ -374,6 +448,72 @@ class CodexAdapter:
                 "effort": effort,
             }
             new_files_cp[f_key] = updated_cp
+
+        # Import historical threads from state_*.sqlite whose rollout JSONL is no longer on disk
+        scanned_names = {jf.name for jf in dedup_files}
+        for dbp in sqlite_dbs:
+            files_examined += 1
+            st = dbp.stat()
+            prev_db = new_files_cp.get(str(dbp))
+            if prev_db and prev_db.mtime_ns == st.st_mtime_ns and prev_db.size == st.st_size:
+                continue
+            for tid, rec in threads_by_id.items():
+                rp_str = str(rec.get("rollout_path") or "")
+                rp_name = Path(rp_str).name if rp_str else ""
+                if rp_name and rp_name in scanned_names:
+                    continue
+                ts = parse_timestamp_iso(rec.get("created_at") or rec.get("updated_at"))
+                if not ts:
+                    continue
+                cwd = rec.get("cwd")
+                proj_id = hash_project_id(str(cwd)) if cwd else None
+                proj_lbl = safe_project_label(str(cwd)) if cwd else None
+                if proj_id and proj_id in opts.excluded_project_ids:
+                    continue
+                sess_id = f"codex_{Path(rp_str).stem}" if rp_str else f"codex_{tid}"
+                parent_sid: Optional[str] = None
+                if tid in parent_edges:
+                    ptid = parent_edges[tid]
+                    pt_rec = threads_by_id.get(ptid)
+                    if pt_rec and pt_rec.get("rollout_path"):
+                        parent_sid = f"codex_{Path(str(pt_rec['rollout_path'])).stem}"
+                    else:
+                        parent_sid = f"codex_{ptid}"
+                raw_m = rec.get("model")
+                m_clean = sanitize_model_label(str(raw_m)) if raw_m else None
+                prov = str(rec.get("model_provider") or (self.pricing.classify_provider(m_clean) if m_clean else "openai"))
+                src_id = f"sqlite_thread:{tid}"
+                events.append(
+                    UsageEvent(
+                        id=_stable_id(self.id, src_id),
+                        agentId=self.id,
+                        provider=prov,
+                        model=m_clean,
+                        sessionId=sess_id,
+                        parentSessionId=parent_sid,
+                        projectId=proj_id,
+                        timestamp=ts,
+                        durationMs=None,
+                        eventType="session_start",
+                        status="summary_only",
+                        sourceRecordId=src_id,
+                        sourceSchemaVersion="codex-sqlite-v1",
+                        measurement="observed",
+                        metadata={
+                            "projectLabel": proj_lbl,
+                            "rawModel": raw_m,
+                            "archived": bool(rec.get("archived")),
+                            "totalTokensSummaryOnly": int(rec.get("tokens_used") or 0),
+                            "tokenBreakdownUnavailable": True,
+                            "rolloutMissingOnDisk": True,
+                            "cliVersion": rec.get("cli_version"),
+                            "provenance": "codex.state_5.threads",
+                        },
+                    )
+                )
+            new_files_cp[str(dbp)] = FileCheckpoint(
+                path=str(dbp), inode=st.st_ino, size=st.st_size, mtime_ns=st.st_mtime_ns, byte_offset=st.st_size
+            )
 
         return ScanResult(
             events=events,

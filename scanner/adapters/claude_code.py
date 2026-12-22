@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -86,13 +87,18 @@ class ClaudeCodeAdapter:
         self.pricing = pricing or PricingRegistry.load()
 
     def discover(self, ctx: DiscoveryContext) -> list[AgentInstallation]:
+        env_dir = ctx.env.get("CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
         root = ctx.home / ".claude"
         claude_json = ctx.home / ".claude.json"
         candidates: list[Path] = []
-        if root.exists():
+        if env_dir:
+            ep = Path(env_dir).expanduser()
+            if ep.exists():
+                candidates.append(ep)
+        if root.exists() and root not in candidates:
             candidates.append(root)
         for d in ctx.custom_dirs:
-            if (d / "projects").exists() or d.name == ".claude":
+            if ((d / "projects").exists() or d.name == ".claude") and d not in candidates:
                 candidates.append(d)
 
         if not candidates and not claude_json.exists():
