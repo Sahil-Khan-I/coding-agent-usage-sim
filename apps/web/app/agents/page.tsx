@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { Info } from "lucide-react";
@@ -128,7 +129,11 @@ export default function AgentsPage() {
               <tbody>
                 {agents.map((a) => (
                   <tr key={a.agentId} className="border-b border-[var(--border)] last:border-0">
-                    <td className="py-2.5 font-medium">{a.name}</td>
+                    <td className="py-2.5 font-medium">
+                      <Link href={`/sessions?agent=${a.agentId}&range=all`} className="text-[var(--accent)] hover:underline">
+                        {a.name}
+                      </Link>
+                    </td>
                     <td className="py-2.5 text-right num-tabular">{a.sessions}</td>
                     <td className="py-2.5 text-right num-tabular">{formatTokens(a.totalTokens)}</td>
                     <td className="py-2.5 text-right num-tabular">{a.inputOutputRatio ?? "Unavailable"}</td>

@@ -27,8 +27,10 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from scanner.analysis.diagnostics import audit_pricing_coverage
 from scanner.analysis.explorer import get_data_quality
 from scanner.analysis.queries import get_overview, list_projects, list_sessions
+from scanner.analysis.reconciliation import reconcile_agents
 from scanner.analysis.simulator import get_cost_intelligence, simulate_workload_routing
 from scanner.pricing import PricingRegistry
 from scanner.storage.sqlite_store import SQLiteStore
@@ -123,6 +125,8 @@ def build_report_data(
         pricing=reg,
     )
     dq = get_data_quality(store, pricing=reg)
+    rec = reconcile_agents(store, pricing=reg)
+    pa = audit_pricing_coverage(store, pricing=reg)
     projects = list_projects(store, date_from=d_from, date_to=d_to, include_simulated=config.include_simulated)
     sessions = list_sessions(
         store,
@@ -175,6 +179,8 @@ def build_report_data(
         "costs": costs,
         "simulation": sim,
         "dataQuality": dq,
+        "reconciliation": rec,
+        "pricingAudit": pa,
         "projects": projects[: (10 if config.compact else 30)],
         "sessions": sessions,
         "pricingSources": sources,
@@ -291,6 +297,25 @@ def render_markdown(data: dict[str, Any]) -> str:
                 "",
             ]
         lines.extend(sim_lines)
+
+    if "reconciliation" not in excl and data.get("reconciliation"):
+        pa_sum = (data.get("pricingAudit") or {}).get("summary") or {}
+        lines.extend([
+            "## Historical Reconciliation & Pricing Coverage",
+            "",
+            f"- **Request-level pricing coverage:** {pa_sum.get('pricedRequests', 0):,} / {pa_sum.get('totalTokenizedRequests', 0):,} ({pa_sum.get('requestCoveragePct', 0):.1f}%)",
+            f"- **Token-weighted I/O coverage:** {pa_sum.get('tokenWeightedIoCoveragePct', 0):.1f}%",
+            f"- **Unpriced tokenized requests:** {pa_sum.get('unpricedRequests', 0):,}",
+            "",
+            "| Agent | Source Sessions | Imported Sessions | Diff | Tokenized Reqs | Priced Reqs | Earliest | Latest |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+        ])
+        for a in data["reconciliation"].get("agents", []):
+            lines.append(
+                f"| {a['name']} | {a['sourceSessionsDiscovered']} | {a['sessionsImported']} | {a['discrepancyCount']} | "
+                f"{a['requestsWithTokens']} | {a['requestsPriced']} | {(a['earliestAvailableSession'] or '—')[:10]} | {(a['latestAvailableSession'] or '—')[:10]} |"
+            )
+        lines.append("")
 
     if "methodology" not in excl:
         lines.extend([
@@ -560,6 +585,41 @@ def render_pdf_bytes(data: dict[str, Any], paper_size: str = "letter") -> bytes:
         story.append(Paragraph(html.escape(data["simulation"]["disclaimer"]), s_muted))
 
     # --- Methodology & Pricing Sources ---
+    if "reconciliation" not in excl and data.get("reconciliation"):
+        pa_sum = (data.get("pricingAudit") or {}).get("summary") or {}
+        story.append(Paragraph("Historical Reconciliation & Pricing Coverage", s_h1))
+        story.append(Paragraph(
+            f"Request-level pricing coverage: <b>{pa_sum.get('pricedRequests', 0):,} / {pa_sum.get('totalTokenizedRequests', 0):,} "
+            f"({pa_sum.get('requestCoveragePct', 0):.1f}%)</b> · Token-weighted I/O coverage: "
+            f"<b>{pa_sum.get('tokenWeightedIoCoveragePct', 0):.1f}%</b> · Unpriced tokenized requests: "
+            f"<b>{pa_sum.get('unpricedRequests', 0):,}</b>.",
+            s_body,
+        ))
+        rec_rows = [["Agent", "Source", "Imported", "Diff", "Tok Reqs", "Priced", "Window"]]
+        for a in data["reconciliation"].get("agents", []):
+            win = f"{(a['earliestAvailableSession'] or '—')[:10]} → {(a['latestAvailableSession'] or '—')[:10]}"
+            rec_rows.append([
+                a["name"][:22],
+                str(a["sourceSessionsDiscovered"]),
+                str(a["sessionsImported"]),
+                str(a["discrepancyCount"]),
+                str(a["requestsWithTokens"]),
+                str(a["requestsPriced"]),
+                win,
+            ])
+        if len(rec_rows) > 1:
+            rt = Table(rec_rows, repeatRows=1, splitByRow=1, colWidths=[1.4 * inch, 0.65 * inch, 0.7 * inch, 0.55 * inch, 0.7 * inch, 0.65 * inch, 1.65 * inch])
+            rt.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), paper),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                ("ALIGN", (1, 0), (5, -1), "RIGHT"),
+                ("LINEBELOW", (0, 0), (-1, -1), 0.35, border),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            story.append(rt)
+
     if "methodology" not in excl:
         story.append(Paragraph("Methodology, Coverage & Pricing Sources", s_h1))
         story.append(Paragraph(

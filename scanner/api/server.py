@@ -16,10 +16,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from scanner.adapters.base import DiscoveryContext, ScanOptions
-from scanner.adapters.registry import build_compatibility_matrix, discover_all, scan_all
+from scanner.adapters.registry import backfill_history, build_compatibility_matrix, discover_all, scan_all
 from scanner.analysis.demo import seed_interactive_demo
+from scanner.analysis.diagnostics import audit_pricing_coverage, run_integrity_audit
 from scanner.analysis.explorer import get_data_quality, list_cost_events
 from scanner.analysis.insights import generate_insights
+from scanner.analysis.reconciliation import reconcile_agents
 from scanner.analysis.phase3 import (
     delete_notebook,
     delete_scenario,
@@ -40,6 +42,7 @@ from scanner.analysis.queries import (
     get_overview,
     get_project_detail,
     get_session_timeline,
+    invalidate_query_cache,
     list_projects,
     list_sessions,
 )
@@ -108,6 +111,22 @@ class CustomPriceRequest(BaseModel):
 
 class PricingImportRequest(BaseModel):
     models: list[CustomPriceRequest]
+
+
+class BackfillRequest(BaseModel):
+    agentIds: Optional[list[str]] = None
+    dateFrom: Optional[str] = None
+    dateTo: Optional[str] = None
+    projectId: Optional[str] = None
+    reprice: bool = True
+
+
+class ModelOverrideRequest(BaseModel):
+    rawModel: str
+    targetModelId: str
+    provider: Optional[str] = None
+    reason: Optional[str] = None
+    reprice: bool = True
 
 
 class SimulationRequest(BaseModel):
@@ -512,7 +531,55 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
 
     @app.get("/api/data-quality")
     def data_quality() -> dict[str, Any]:
-        return get_data_quality(store, pricing=load_pricing())
+        dq = get_data_quality(store, pricing=load_pricing())
+        dq["reconciliation"] = reconcile_agents(store, ctx=_ctx(), pricing=load_pricing())
+        dq["pricingAudit"] = audit_pricing_coverage(store, pricing=load_pricing())
+        dq["integrity"] = run_integrity_audit(store, pricing=load_pricing())
+        return dq
+
+    @app.get("/api/diagnostics/reconciliation")
+    def diagnostics_reconciliation() -> dict[str, Any]:
+        return reconcile_agents(store, ctx=_ctx(), pricing=load_pricing())
+
+    @app.get("/api/diagnostics/pricing-audit")
+    def diagnostics_pricing_audit() -> dict[str, Any]:
+        return audit_pricing_coverage(store, pricing=load_pricing())
+
+    @app.get("/api/diagnostics/integrity")
+    def diagnostics_integrity() -> dict[str, Any]:
+        return run_integrity_audit(store, pricing=load_pricing())
+
+    @app.post("/api/backfill")
+    def api_backfill(req: BackfillRequest) -> dict[str, Any]:
+        res = backfill_history(
+            store,
+            ctx=_ctx(),
+            agent_ids=set(req.agentIds) if req.agentIds else None,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            project_id=req.projectId,
+            reprice=req.reprice,
+            pricing=load_pricing(),
+        )
+        invalidate_query_cache()
+        return res
+
+    @app.get("/api/pricing/overrides")
+    def list_overrides() -> dict[str, Any]:
+        return {"overrides": list(store.list_model_overrides().values())}
+
+    @app.post("/api/pricing/overrides")
+    def upsert_override(req: ModelOverrideRequest) -> dict[str, Any]:
+        store.upsert_model_override(req.rawModel, req.targetModelId, provider=req.provider, reason=req.reason)
+        reprice_res = store.reprice_events(load_pricing()) if req.reprice else None
+        invalidate_query_cache()
+        return {"ok": True, "reprice": reprice_res}
+
+    @app.delete("/api/pricing/overrides/{raw_model}")
+    def delete_override(raw_model: str) -> dict[str, Any]:
+        store.delete_model_override(raw_model)
+        invalidate_query_cache()
+        return {"ok": True}
 
     @app.post("/api/costs/subscriptions")
     def upsert_subscription(req: SubscriptionRequest) -> dict[str, Any]:
@@ -612,7 +679,9 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
 
     @app.post("/api/pricing/reprice")
     def reprice_all() -> dict[str, Any]:
-        return store.reprice_events(load_pricing())
+        res = store.reprice_events(load_pricing())
+        invalidate_query_cache()
+        return res
 
     @app.post("/api/simulate")
     def simulate(req: SimulationRequest) -> dict[str, Any]:

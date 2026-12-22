@@ -51,9 +51,9 @@ export function useGlobalFilters() {
   const pathname = usePathname();
 
   const filters = useMemo<GlobalFilterParams>(() => {
-    const rawPreset = (searchParams.get("range") || "30d") as GlobalFilterParams["preset"];
+    const rawPreset = (searchParams.get("range") || "all") as GlobalFilterParams["preset"];
     const validPresets = new Set(["today", "yesterday", "7d", "30d", "month", "all", "custom"]);
-    const preset = validPresets.has(rawPreset) ? rawPreset : "30d";
+    const preset = validPresets.has(rawPreset) ? rawPreset : "all";
     const customFrom = searchParams.get("from") || undefined;
     const customTo = searchParams.get("to") || undefined;
     const { dateFrom, dateTo } = resolvePresetDates(preset, customFrom, customTo);
