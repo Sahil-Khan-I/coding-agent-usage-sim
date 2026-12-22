@@ -20,6 +20,20 @@ from scanner.adapters.registry import build_compatibility_matrix, discover_all, 
 from scanner.analysis.demo import seed_interactive_demo
 from scanner.analysis.explorer import get_data_quality, list_cost_events
 from scanner.analysis.insights import generate_insights
+from scanner.analysis.phase3 import (
+    delete_notebook,
+    delete_scenario,
+    get_activity_calendar,
+    get_cost_waterfall,
+    get_data_sources,
+    get_day_drilldown,
+    get_wrapped_recap,
+    list_live_events,
+    list_notebooks,
+    list_scenarios,
+    save_notebook,
+    save_scenario,
+)
 from scanner.analysis.queries import (
     get_agents_comparison,
     get_context_profile,
@@ -43,6 +57,7 @@ from scanner.discovery.watcher import LiveMonitor
 from scanner.pricing import PricingRegistry
 from scanner.schemas import ScanProgress
 from scanner.security.guards import get_data_dir, is_local_host, is_local_origin, validate_custom_directory
+from scanner.system_info import detect_system_info
 from scanner.storage.sqlite_store import SQLiteStore
 
 
@@ -245,6 +260,10 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
         with store.connect() as con:
             ev_count = con.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]
             sess_count = con.execute("SELECT COUNT(*) AS c FROM sessions").fetchone()["c"]
+            last_scan = con.execute(
+                "SELECT run_id, status, mode, events_processed, events_inserted, duplicates_skipped, "
+                "sessions_imported, elapsed_ms, finished_at FROM scan_runs ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
         monitor = app.state.monitor
         return {
             "status": "ok",
@@ -256,6 +275,7 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
             "consentGranted": bool(store.get_setting("consentGranted", False)),
             "watcherPaused": monitor.paused if monitor else True,
             "branding": store.get_setting("branding", {"appName": "AgentScope"}),
+            "lastScan": dict(last_scan) if last_scan else None,
         }
 
     @app.get("/api/compatibility")
@@ -286,7 +306,8 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
         return progress.model_dump(by_alias=True)
 
     @app.get("/api/scan/stream")
-    async def stream_scan():
+    async def stream_scan(mode: str = Query(default="incremental")):
+        scan_mode = "full" if mode == "full" else "incremental"
         q: queue.Queue[Optional[str]] = queue.Queue()
 
         def worker():
@@ -302,6 +323,7 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
                     options=ScanOptions(opt_in_content=opt_in),
                     on_progress=cb,
                     pricing=load_pricing(),
+                    mode=scan_mode,
                 )
                 q.put(f"data: {final_prog.model_dump_json(by_alias=True)}\n\n")
             except Exception as exc:
@@ -895,6 +917,111 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
     @app.delete("/api/data")
     def delete_all_data() -> dict[str, Any]:
         store.clear_all_data(keep_settings=True)
+        return {"ok": True}
+
+    # --- Phase 3 Endpoints ---
+
+    @app.get("/api/system")
+    def system_info() -> dict[str, Any]:
+        return detect_system_info()
+
+    @app.get("/api/activity/calendar")
+    def activity_calendar(
+        dateFrom: Optional[str] = Query(default=None),
+        dateTo: Optional[str] = Query(default=None),
+        agentId: Optional[str] = Query(default=None),
+        model: Optional[str] = Query(default=None),
+        projectId: Optional[str] = Query(default=None),
+        includeSimulated: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return get_activity_calendar(
+            store,
+            date_from=dateFrom,
+            date_to=dateTo,
+            agent_id=agentId,
+            model=model,
+            project_id=projectId,
+            include_simulated=includeSimulated,
+        )
+
+    @app.get("/api/activity/day")
+    def activity_day(
+        day: str = Query(...),
+        includeSimulated: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return get_day_drilldown(store, day=day, include_simulated=includeSimulated)
+
+    @app.get("/api/activity/live")
+    def activity_live(
+        agentId: Optional[str] = Query(default=None),
+        eventType: Optional[str] = Query(default=None),
+        search: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=250),
+        includeSimulated: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return list_live_events(
+            store,
+            agent_id=agentId,
+            event_type=eventType,
+            search=search,
+            limit=limit,
+            include_simulated=includeSimulated,
+        )
+
+    @app.get("/api/data-sources")
+    def data_sources() -> dict[str, Any]:
+        return get_data_sources(store, ctx=build_ctx())
+
+    @app.get("/api/costs/waterfall")
+    def costs_waterfall(
+        dateFrom: Optional[str] = Query(default=None),
+        dateTo: Optional[str] = Query(default=None),
+        includeSimulated: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return get_cost_waterfall(
+            store,
+            date_from=dateFrom,
+            date_to=dateTo,
+            include_simulated=includeSimulated,
+        )
+
+    @app.get("/api/wrapped")
+    def wrapped_recap(
+        dateFrom: Optional[str] = Query(default=None),
+        dateTo: Optional[str] = Query(default=None),
+        includeSimulated: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return get_wrapped_recap(
+            store,
+            date_from=dateFrom,
+            date_to=dateTo,
+            include_simulated=includeSimulated,
+        )
+
+    @app.get("/api/notebooks")
+    def notebooks_list() -> dict[str, Any]:
+        return {"notebooks": list_notebooks(store)}
+
+    @app.post("/api/notebooks")
+    def notebooks_save(payload: dict[str, Any]) -> dict[str, Any]:
+        return save_notebook(store, payload)
+
+    @app.delete("/api/notebooks/{notebook_id}")
+    def notebooks_delete(notebook_id: str) -> dict[str, Any]:
+        delete_notebook(store, notebook_id)
+        return {"ok": True}
+
+    @app.get("/api/scenarios")
+    def scenarios_list() -> dict[str, Any]:
+        return {"scenarios": list_scenarios(store)}
+
+    @app.post("/api/scenarios")
+    def scenarios_save(payload: dict[str, Any]) -> dict[str, Any]:
+        return save_scenario(store, payload)
+
+    @app.delete("/api/scenarios/{scenario_id}")
+    def scenarios_delete(scenario_id: str) -> dict[str, Any]:
+        delete_scenario(store, scenario_id)
         return {"ok": True}
 
     return app

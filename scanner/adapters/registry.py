@@ -157,6 +157,7 @@ def scan_all(
     agent_ids: Optional[set[str]] = None,
     on_progress: Optional[Callable[[ScanProgress], None]] = None,
     pricing: Optional[PricingRegistry] = None,
+    mode: str = "incremental",
 ) -> ScanProgress:
     t0 = time.monotonic()
     run_id = f"scan_{uuid.uuid4().hex[:10]}"
@@ -172,17 +173,23 @@ def scan_all(
         disabled_agents = {r["agent_id"] for r in disabled_rows}
 
     adapters = build_adapters(pricing)
-    progress = ScanProgress(runId=run_id, status="running")
+    progress = ScanProgress(
+        runId=run_id,
+        status="running",
+        mode="full" if mode == "full" else "incremental",
+    )
     store.record_scan_run(progress, started_at)
 
     discovered_count = 0
     touched_sessions = 0
+    diagnostics: list[str] = []
 
     try:
         for adapter in adapters:
             if agent_ids and adapter.id not in agent_ids:
                 continue
             if adapter.id in disabled_agents:
+                diagnostics.append(f"Skipped disabled adapter: {adapter.id}")
                 continue
             installations = adapter.discover(c)
             if not installations:
@@ -197,11 +204,13 @@ def scan_all(
             for inst in installations:
                 caps = adapter.capabilities(inst).model_dump(by_alias=True)
                 store.upsert_installation(inst, caps)
-                cp = store.get_checkpoint(adapter.id)
+                cp = None if mode == "full" else store.get_checkpoint(adapter.id)
                 result = adapter.scan(inst, checkpoint=cp, options=opts)
                 if hasattr(result, "events"):
                     ev_list = result.events
                     progress.files_examined += result.files_examined
+                    progress.files_discovered += result.files_examined
+                    progress.files_read += result.files_examined
                     progress.unsupported_records += result.unsupported_records
                     if result.checkpoint is not None:
                         store.save_checkpoint(result.checkpoint)
@@ -210,14 +219,23 @@ def scan_all(
 
                 ingest_stats = store.ingest_events(ev_list)
                 progress.events_processed += len(ev_list)
-                touched_sessions += ingest_stats["sessions_touched"]
+                progress.events_inserted += int(ingest_stats.get("inserted", 0))
+                progress.duplicates_skipped += int(ingest_stats.get("skipped", 0))
+                touched_sessions += int(ingest_stats.get("sessions_touched", 0))
                 progress.sessions_imported = touched_sessions
+                if ev_list or result.unsupported_records if hasattr(result, "unsupported_records") else False:
+                    diagnostics.append(
+                        f"{adapter.id}: parsed={len(ev_list)}, inserted={ingest_stats.get('inserted', 0)}, "
+                        f"skipped_dup={ingest_stats.get('skipped', 0)}, sessions_touched={ingest_stats.get('sessions_touched', 0)}"
+                    )
+                progress.diagnostics = diagnostics[-30:]
                 progress.elapsed_ms = int((time.monotonic() - t0) * 1000)
                 if on_progress:
                     on_progress(progress)
 
         progress.status = "completed"
         progress.current_agent = None
+        progress.diagnostics = diagnostics[-30:]
         progress.elapsed_ms = int((time.monotonic() - t0) * 1000)
         store.record_scan_run(progress, started_at, _now_iso())
         return progress

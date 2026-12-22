@@ -63,6 +63,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_scan = sub.add_parser("scan", parents=[common], help="Incrementally scan supported local coding agent logs")
     p_scan.add_argument("--agent", action="append", help="Limit scan to specific agent ID(s)")
     p_scan.add_argument("--include-content", action="store_true", help="Local opt-in prompt preview inspection")
+    p_scan.add_argument("--full", action="store_true", help="Clear checkpoints and perform a safe full re-index (preserves user settings, aliases, subscriptions)")
 
     sub.add_parser("status", parents=[common], help="Show local database, schema version, and ingestion totals")
 
@@ -118,6 +119,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     if args.command == "scan":
+        if args.full:
+            with store.connect() as con:
+                con.execute("DELETE FROM checkpoints")
         prog = scan_all(
             store,
             ctx=DiscoveryContext(),
@@ -127,10 +131,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.as_json:
             print(prog.model_dump_json(by_alias=True, indent=2))
             return 0
+        mode_lbl = "full re-index" if args.full else "incremental"
         print(
-            f"Scan {prog.status}: {prog.agents_discovered} agents, {prog.files_examined} files, "
-            f"{prog.sessions_imported} sessions touched, {prog.events_processed} events processed "
-            f"({prog.elapsed_ms}ms)"
+            f"Scan {prog.status} ({mode_lbl}): {prog.agents_discovered} agents discovered, "
+            f"{prog.files_examined} files read, {prog.sessions_imported} sessions touched, "
+            f"{prog.events_processed} events parsed ({prog.unsupported_records} unsupported) in {prog.elapsed_ms}ms"
         )
         return 0
 
@@ -266,16 +271,70 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     if args.command == "doctor":
+        import importlib.util
+        import platform
+        import shutil
+        import socket
+
+        from scanner.system_info import detect_system_info
+
         checks = []
         ctx = DiscoveryContext()
         for ad in build_adapters():
             hc = ad.health_check(ctx)
             checks.append(hc.model_dump(by_alias=True))
-        db_ok = store.get_schema_version() >= 1
+
+        schema_v = store.get_schema_version()
+        db_ok = schema_v >= 1
+        integrity = "unknown"
+        db_size_mb = 0.0
+        if store.db_path.exists():
+            db_size_mb = round(store.db_path.stat().st_size / (1024 * 1024), 2)
+            with store.connect() as con:
+                row = con.execute("PRAGMA quick_check").fetchone()
+                integrity = str(row[0]) if row else "unknown"
+
+        pkgs = {
+            name: importlib.util.find_spec(name) is not None
+            for name in ("fastapi", "uvicorn", "pydantic", "reportlab", "duckdb", "pypdf")
+        }
+        ports = {}
+        for port in (4318, 3000, 3100):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s.bind(("127.0.0.1", port))
+                ports[str(port)] = "available"
+            except OSError:
+                ports[str(port)] = "in_use"
+            finally:
+                s.close()
+
+        sys_info = detect_system_info()
+        report = {
+            "python": platform.python_version(),
+            "node": shutil.which("node") is not None,
+            "pnpm": shutil.which("pnpm") is not None,
+            "corepack": shutil.which("corepack") is not None,
+            "packages": pkgs,
+            "ports": ports,
+            "system": sys_info,
+            "dbHealthy": db_ok and integrity == "ok",
+            "dbIntegrity": integrity,
+            "dbSizeMb": db_size_mb,
+            "schemaVersion": schema_v,
+            "dbPath": str(store.db_path),
+            "adapters": checks,
+        }
         if args.as_json:
-            print(json.dumps({"dbHealthy": db_ok, "schemaVersion": store.get_schema_version(), "adapters": checks}, indent=2))
+            print(json.dumps(report, indent=2))
             return 0
-        print(f"SQLite WAL store: {'OK' if db_ok else 'ERROR'} (schema v{store.get_schema_version()}) at {store.db_path}")
+        print(f"Python:        {report['python']} ({'OK' if report['node'] else 'MISSING node'})")
+        print(f"Package mgr:   pnpm={'yes' if report['pnpm'] else 'no'}, corepack={'yes' if report['corepack'] else 'no'}")
+        print("Dependencies:  " + ", ".join(f"{k}={'ok' if v else 'missing'}" for k, v in pkgs.items()))
+        print(f"Hardware:      {sys_info.get('chip') or sys_info.get('arch')} · {sys_info.get('memoryGb')} GB RAM · {sys_info.get('os')}")
+        print("Ports:         " + ", ".join(f"{k}={v}" for k, v in ports.items()))
+        print(f"SQLite WAL:    {'OK' if report['dbHealthy'] else 'ERROR'} (schema v{schema_v}, integrity={integrity}, {db_size_mb} MB) at {store.db_path}")
+        print("")
         _print_table(["Adapter", "Status", "Message"], [[c["agentId"], c["status"], c["message"]] for c in checks])
         return 0
 

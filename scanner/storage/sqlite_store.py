@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import shutil
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
@@ -17,7 +18,7 @@ from scanner.schemas import (
     UsageEvent,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 MIGRATIONS: list[tuple[int, str]] = [
     (
@@ -244,6 +245,39 @@ MIGRATIONS: list[tuple[int, str]] = [
         );
         """,
     ),
+    (
+        3,
+        """
+        CREATE TABLE IF NOT EXISTS research_notebooks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            dataset_version TEXT NOT NULL DEFAULT '1.0',
+            pricing_version TEXT NOT NULL DEFAULT '',
+            filters_json TEXT NOT NULL DEFAULT '{}',
+            cells_json TEXT NOT NULL DEFAULT '[]',
+            assumptions_json TEXT NOT NULL DEFAULT '[]',
+            missing_data_summary TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS saved_scenarios (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            config_json TEXT NOT NULL DEFAULT '{}',
+            result_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_daily_rollups_meas_day ON daily_rollups(measurement, day_local);
+        CREATE INDEX IF NOT EXISTS idx_hourly_rollups_meas_day ON hourly_rollups(measurement, day_local);
+        CREATE INDEX IF NOT EXISTS idx_events_meas_day ON events(measurement, day_local);
+        CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(measurement, started_at DESC);
+        """,
+    ),
 ]
 
 
@@ -263,7 +297,11 @@ class SQLiteStore:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_epoch = 0
         self._init_db()
+
+    def bump_cache_epoch(self) -> None:
+        self.cache_epoch += 1
 
     def connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.db_path, timeout=15.0)
@@ -286,6 +324,13 @@ class SQLiteStore:
             now = dt.datetime.now(dt.timezone.utc).isoformat()
             for ver, sql in MIGRATIONS:
                 if ver not in applied:
+                    if ver == 3 and self.db_path.exists() and self.db_path.stat().st_size > 0 and 2 in applied:
+                        bak = self.db_path.with_suffix(".db.bak-v2")
+                        if not bak.exists():
+                            try:
+                                shutil.copy2(self.db_path, bak)
+                            except OSError:
+                                pass
                     con.executescript(sql)
                     if ver == 2:
                         self._ensure_column(con, "events", "hour_local", "INTEGER NOT NULL DEFAULT 0")
@@ -301,7 +346,68 @@ class SQLiteStore:
                         con.execute("CREATE INDEX IF NOT EXISTS idx_events_confidence ON events(pricing_confidence)")
                         con.execute("CREATE INDEX IF NOT EXISTS idx_events_provider ON events(provider)")
                         self._backfill_v2_rollups(con)
+                    if ver == 3:
+                        for col in (
+                            "input_non_null",
+                            "output_non_null",
+                            "cache_read_non_null",
+                            "cache_write_non_null",
+                            "reasoning_non_null",
+                            "actual_non_null",
+                            "estimated_non_null",
+                        ):
+                            self._ensure_column(con, "daily_rollups", col, "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "scan_runs", "mode", "TEXT NOT NULL DEFAULT 'incremental'")
+                        self._ensure_column(con, "scan_runs", "events_inserted", "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "scan_runs", "events_updated", "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "scan_runs", "duplicates_skipped", "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "scan_runs", "files_discovered", "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "scan_runs", "files_read", "INTEGER NOT NULL DEFAULT 0")
+                        self._ensure_column(con, "scan_runs", "diagnostics_json", "TEXT NOT NULL DEFAULT '[]'")
+                        self._backfill_v3_daily_rollups(con)
                     con.execute("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)", (ver, now))
+
+    def _backfill_v3_daily_rollups(self, con: sqlite3.Connection) -> None:
+        existing_cnt = con.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]
+        if existing_cnt == 0:
+            return
+        con.execute("DELETE FROM daily_rollups")
+        con.execute(
+            """
+            INSERT INTO daily_rollups(
+                day_local, agent_id, project_id, model, measurement,
+                event_count, model_requests, tool_calls, errors, retries,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                actual_usd, estimated_usd, priced_requests,
+                input_non_null, output_non_null, cache_read_non_null, cache_write_non_null,
+                reasoning_non_null, actual_non_null, estimated_non_null
+            )
+            SELECT
+                day_local, agent_id, COALESCE(project_id, ''), COALESCE(model, ''), measurement,
+                COUNT(*),
+                SUM(CASE WHEN event_type = 'model_request' AND COALESCE(status, '') != 'user_turn' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN event_type IN ('tool_call','file_read','file_write','command') THEN 1 ELSE 0 END),
+                SUM(CASE WHEN event_type = 'error' OR status = 'error' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN event_type = 'retry' THEN 1 ELSE 0 END),
+                SUM(COALESCE(input_tokens, 0)),
+                SUM(COALESCE(output_tokens, 0)),
+                SUM(COALESCE(cache_read_tokens, 0)),
+                SUM(COALESCE(cache_write_tokens, 0)),
+                SUM(COALESCE(reasoning_tokens, 0)),
+                SUM(COALESCE(actual_usd, 0.0)),
+                SUM(COALESCE(estimated_usd, 0.0)),
+                SUM(CASE WHEN event_type = 'model_request' AND COALESCE(status, '') != 'user_turn' AND estimated_usd IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN input_tokens IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN output_tokens IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN cache_read_tokens IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN cache_write_tokens IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN actual_usd IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN estimated_usd IS NOT NULL THEN 1 ELSE 0 END)
+            FROM events
+            GROUP BY day_local, agent_id, COALESCE(project_id, ''), COALESCE(model, ''), measurement
+            """
+        )
 
     def _backfill_v2_rollups(self, con: sqlite3.Connection) -> None:
         existing_cnt = con.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]
@@ -543,7 +649,7 @@ class SQLiteStore:
                 d_key = (day_local, ev.agent_id, ev.project_id or "", ev.model or "", ev.measurement)
                 d_row = daily_acc.get(d_key)
                 if d_row is None:
-                    d_row = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0]
+                    d_row = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0]
                     daily_acc[d_key] = d_row
                 d_row[0] += 1
                 d_row[1] += is_req
@@ -558,6 +664,20 @@ class SQLiteStore:
                 d_row[10] += ev.cost.actual_usd or 0.0
                 d_row[11] += ev.cost.estimated_usd or 0.0
                 d_row[12] += is_priced_req
+                if ev.tokens.input is not None:
+                    d_row[13] += 1
+                if ev.tokens.output is not None:
+                    d_row[14] += 1
+                if ev.tokens.cache_read is not None:
+                    d_row[15] += 1
+                if ev.tokens.cache_write is not None:
+                    d_row[16] += 1
+                if ev.tokens.reasoning is not None:
+                    d_row[17] += 1
+                if ev.cost.actual_usd is not None:
+                    d_row[18] += 1
+                if ev.cost.estimated_usd is not None:
+                    d_row[19] += 1
 
                 h_key = (day_local, hour_local, ev.agent_id, ev.project_id or "", ev.model or "", ev.measurement)
                 h_row = hourly_acc.get(h_key)
@@ -585,8 +705,10 @@ class SQLiteStore:
                         day_local, agent_id, project_id, model, measurement,
                         event_count, model_requests, tool_calls, errors, retries,
                         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                        actual_usd, estimated_usd, priced_requests
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        actual_usd, estimated_usd, priced_requests,
+                        input_non_null, output_non_null, cache_read_non_null, cache_write_non_null,
+                        reasoning_non_null, actual_non_null, estimated_non_null
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(day_local, agent_id, project_id, model, measurement) DO UPDATE SET
                         event_count = event_count + excluded.event_count,
                         model_requests = model_requests + excluded.model_requests,
@@ -600,10 +722,18 @@ class SQLiteStore:
                         reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                         actual_usd = actual_usd + excluded.actual_usd,
                         estimated_usd = estimated_usd + excluded.estimated_usd,
-                        priced_requests = priced_requests + excluded.priced_requests
+                        priced_requests = priced_requests + excluded.priced_requests,
+                        input_non_null = input_non_null + excluded.input_non_null,
+                        output_non_null = output_non_null + excluded.output_non_null,
+                        cache_read_non_null = cache_read_non_null + excluded.cache_read_non_null,
+                        cache_write_non_null = cache_write_non_null + excluded.cache_write_non_null,
+                        reasoning_non_null = reasoning_non_null + excluded.reasoning_non_null,
+                        actual_non_null = actual_non_null + excluded.actual_non_null,
+                        estimated_non_null = estimated_non_null + excluded.estimated_non_null
                     """,
                     [(*k, *v) for k, v in daily_acc.items()],
                 )
+                self.bump_cache_epoch()
 
             if hourly_acc:
                 con.executemany(
@@ -709,36 +839,10 @@ class SQLiteStore:
                 ev_updates,
             )
 
-            # Rebuild daily_rollups & hourly_rollups from events
-            con.execute("DELETE FROM daily_rollups")
-            con.execute(
-                """
-                INSERT INTO daily_rollups(
-                    day_local, agent_id, project_id, model, measurement,
-                    event_count, model_requests, tool_calls, errors, retries,
-                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                    actual_usd, estimated_usd, priced_requests
-                )
-                SELECT
-                    day_local, agent_id, COALESCE(project_id, ''), COALESCE(model, ''), measurement,
-                    COUNT(*),
-                    SUM(CASE WHEN event_type = 'model_request' AND COALESCE(status, '') != 'user_turn' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN event_type IN ('tool_call','file_read','file_write','command') THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN event_type = 'error' OR status = 'error' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN event_type = 'retry' THEN 1 ELSE 0 END),
-                    SUM(COALESCE(input_tokens, 0)),
-                    SUM(COALESCE(output_tokens, 0)),
-                    SUM(COALESCE(cache_read_tokens, 0)),
-                    SUM(COALESCE(cache_write_tokens, 0)),
-                    SUM(COALESCE(reasoning_tokens, 0)),
-                    SUM(COALESCE(actual_usd, 0.0)),
-                    SUM(COALESCE(estimated_usd, 0.0)),
-                    SUM(CASE WHEN event_type = 'model_request' AND estimated_usd IS NOT NULL THEN 1 ELSE 0 END)
-                FROM events
-                GROUP BY day_local, agent_id, COALESCE(project_id, ''), COALESCE(model, ''), measurement
-                """
-            )
+            # Rebuild daily_rollups with non-null counters
+            self._backfill_v3_daily_rollups(con)
             self._recompute_sessions(con, touched_sessions)
+        self.bump_cache_epoch()
         return {"repriced": updated, "unpriced": unpriced, "sessionsUpdated": len(touched_sessions)}
 
     def _recompute_sessions(self, con: sqlite3.Connection, session_ids: set[str]) -> None:
@@ -854,34 +958,50 @@ class SQLiteStore:
             con.execute(
                 """
                 INSERT INTO scan_runs(
-                    run_id, status, agents_discovered, files_examined, sessions_imported,
-                    events_processed, unsupported_records, elapsed_ms, error, started_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    run_id, status, mode, agents_discovered, files_examined, files_discovered, files_read,
+                    sessions_imported, events_processed, events_inserted, events_updated, duplicates_skipped,
+                    unsupported_records, elapsed_ms, diagnostics_json, error, started_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     status = excluded.status,
+                    mode = excluded.mode,
                     agents_discovered = excluded.agents_discovered,
                     files_examined = excluded.files_examined,
+                    files_discovered = excluded.files_discovered,
+                    files_read = excluded.files_read,
                     sessions_imported = excluded.sessions_imported,
                     events_processed = excluded.events_processed,
+                    events_inserted = excluded.events_inserted,
+                    events_updated = excluded.events_updated,
+                    duplicates_skipped = excluded.duplicates_skipped,
                     unsupported_records = excluded.unsupported_records,
                     elapsed_ms = excluded.elapsed_ms,
+                    diagnostics_json = excluded.diagnostics_json,
                     error = excluded.error,
                     finished_at = excluded.finished_at
                 """,
                 (
                     prog.run_id,
                     prog.status,
+                    prog.mode,
                     prog.agents_discovered,
                     prog.files_examined,
+                    prog.files_discovered,
+                    prog.files_read,
                     prog.sessions_imported,
                     prog.events_processed,
+                    prog.events_inserted,
+                    prog.events_updated,
+                    prog.duplicates_skipped,
                     prog.unsupported_records,
                     prog.elapsed_ms,
+                    json.dumps(prog.diagnostics[-50:]),
                     prog.error,
                     started_at,
                     finished_at,
                 ),
             )
+        self.bump_cache_epoch()
 
     def clear_all_data(self, keep_settings: bool = True) -> None:
         with self.connect() as con:
@@ -891,13 +1011,18 @@ class SQLiteStore:
             ):
                 con.execute(f"DELETE FROM {tbl}")
             if not keep_settings:
-                for tbl in ("subscriptions", "custom_prices", "model_evaluations", "local_benchmarks", "app_settings"):
+                for tbl in (
+                    "subscriptions", "custom_prices", "model_evaluations",
+                    "local_benchmarks", "research_notebooks", "saved_scenarios", "app_settings",
+                ):
                     con.execute(f"DELETE FROM {tbl}")
+        self.bump_cache_epoch()
 
     def delete_simulated_data(self) -> None:
         with self.connect() as con:
             for tbl in ("events", "sessions", "daily_rollups", "hourly_rollups", "tool_category_rollups"):
                 con.execute(f"DELETE FROM {tbl} WHERE measurement = 'simulated'")
+        self.bump_cache_epoch()
 
     def export_parquet_with_duckdb(self, out_path: Path) -> bool:
         """Use optional DuckDB to export anonymized events to Parquet."""

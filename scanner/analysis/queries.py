@@ -7,10 +7,19 @@ import json
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
+import time
 from typing import Any, Optional
 
 from scanner.pricing import PricingRegistry
 from scanner.storage.sqlite_store import SQLiteStore
+
+_OVERVIEW_CACHE: dict[tuple, tuple[float, dict[str, Any]]] = {}
+_OVERVIEW_CACHE_TTL_SEC = 30.0
+_OVERVIEW_CACHE_MAX = 64
+
+
+def invalidate_query_cache() -> None:
+    _OVERVIEW_CACHE.clear()
 
 
 def _filter_clauses(
@@ -111,9 +120,22 @@ def get_overview(
     project_id: Optional[str] = None,
     include_simulated: bool = False,
 ) -> dict[str, Any]:
-    where, params = _filter_clauses(date_from, date_to, agent_id, model, project_id, include_simulated, "e")
+    cache_key = (
+        str(store.db_path),
+        getattr(store, "cache_epoch", 0),
+        date_from,
+        date_to,
+        agent_id,
+        model,
+        project_id,
+        bool(include_simulated),
+    )
+    now_ts = time.monotonic()
+    cached = _OVERVIEW_CACHE.get(cache_key)
+    if cached and (now_ts - cached[0]) < _OVERVIEW_CACHE_TTL_SEC:
+        return cached[1]
+
     r_where, r_params = _rollup_clauses(date_from, date_to, agent_id, model, project_id, include_simulated)
-    no_ev_filter = date_from is None and date_to is None and model is None
 
     with store.connect() as con:
         totals_row = con.execute(
@@ -132,56 +154,53 @@ def get_overview(
                 SUM(r.cache_write_tokens) AS cache_write_tokens,
                 SUM(r.reasoning_tokens) AS reasoning_tokens,
                 SUM(r.actual_usd) AS actual_usd,
-                SUM(r.estimated_usd) AS estimated_usd
+                SUM(r.estimated_usd) AS estimated_usd,
+                SUM(r.priced_requests) AS priced_cnt,
+                SUM(CASE WHEN r.input_non_null > 0 THEN r.model_requests ELSE 0 END) AS tok_reqs,
+                SUM(r.input_non_null) AS in_nn,
+                SUM(r.output_non_null) AS out_nn,
+                SUM(r.cache_read_non_null) AS cr_nn,
+                SUM(r.cache_write_non_null) AS cw_nn,
+                SUM(r.reasoning_non_null) AS rs_nn,
+                SUM(r.actual_non_null) AS act_nn,
+                SUM(r.estimated_non_null) AS est_nn
             FROM daily_rollups r
             {r_where}
             """,
             r_params,
         ).fetchone()
 
-        if no_ev_filter:
-            s_clauses: list[str] = []
-            s_params: list[Any] = []
-            if not include_simulated:
-                s_clauses.append("s.measurement != 'simulated'")
-            if agent_id:
-                s_clauses.append("s.agent_id = ?")
-                s_params.append(agent_id)
-            if project_id:
-                s_clauses.append("s.project_id = ?")
-                s_params.append(project_id)
-            s_where = "WHERE " + " AND ".join(s_clauses) if s_clauses else ""
-            sess_agg = con.execute(
-                f"SELECT COUNT(*) AS cnt, SUM(COALESCE(s.duration_ms, 0)) AS active_ms FROM sessions s {s_where}",
-                s_params,
-            ).fetchone()
-            sess_by_agent_rows = con.execute(
-                f"SELECT s.agent_id, COUNT(*) AS sessions FROM sessions s {s_where} GROUP BY s.agent_id",
-                s_params,
-            ).fetchall()
-            sess_by_agent = {r["agent_id"]: int(r["sessions"]) for r in sess_by_agent_rows}
-            sessions_count = int(sess_agg["cnt"] or 0)
-            active_ms = int(sess_agg["active_ms"] or 0)
-        else:
-            sess_agg = con.execute(
-                f"""
-                SELECT COUNT(*) AS cnt, SUM(COALESCE(s.duration_ms, 0)) AS active_ms
-                FROM sessions s
-                WHERE EXISTS (SELECT 1 FROM events e {where} {"AND" if where else "WHERE"} e.session_id = s.session_id)
-                """,
-                params,
-            ).fetchone()
-            sess_by_agent_rows = con.execute(
-                f"""
-                SELECT e.agent_id, COUNT(DISTINCT e.session_id) AS sessions
-                FROM events e {where}
-                GROUP BY e.agent_id
-                """,
-                params,
-            ).fetchall()
-            sess_by_agent = {r["agent_id"]: int(r["sessions"]) for r in sess_by_agent_rows}
-            sessions_count = int(sess_agg["cnt"] or 0)
-            active_ms = int(sess_agg["active_ms"] or 0)
+        s_clauses: list[str] = []
+        s_params: list[Any] = []
+        if not include_simulated:
+            s_clauses.append("s.measurement != 'simulated'")
+        if agent_id:
+            s_clauses.append("s.agent_id = ?")
+            s_params.append(agent_id)
+        if project_id:
+            s_clauses.append("s.project_id = ?")
+            s_params.append(project_id)
+        if model:
+            s_clauses.append("s.primary_model = ?")
+            s_params.append(model)
+        if date_from:
+            s_clauses.append("s.started_at >= ?")
+            s_params.append(date_from)
+        if date_to:
+            s_clauses.append("s.started_at <= ?")
+            s_params.append(f"{date_to}T23:59:59.999999+00:00")
+        s_where = "WHERE " + " AND ".join(s_clauses) if s_clauses else ""
+        sess_agg = con.execute(
+            f"SELECT COUNT(*) AS cnt, SUM(COALESCE(s.duration_ms, 0)) AS active_ms FROM sessions s {s_where}",
+            s_params,
+        ).fetchone()
+        sess_by_agent_rows = con.execute(
+            f"SELECT s.agent_id, COUNT(*) AS sessions FROM sessions s {s_where} GROUP BY s.agent_id",
+            s_params,
+        ).fetchall()
+        sess_by_agent = {r["agent_id"]: int(r["sessions"]) for r in sess_by_agent_rows}
+        sessions_count = int(sess_agg["cnt"] or 0)
+        active_ms = int(sess_agg["active_ms"] or 0)
 
         daily_rows = con.execute(
             f"""
@@ -217,7 +236,10 @@ def get_overview(
                 SUM(r.cache_read_tokens) AS cache_read_tokens,
                 SUM(r.cache_write_tokens) AS cache_write_tokens,
                 SUM(r.estimated_usd) AS estimated_usd,
-                SUM(r.actual_usd) AS actual_usd
+                SUM(r.actual_usd) AS actual_usd,
+                SUM(r.input_non_null) AS in_nn,
+                SUM(r.estimated_non_null) AS est_nn,
+                SUM(r.actual_non_null) AS act_nn
             FROM daily_rollups r
             {r_where}
             GROUP BY r.agent_id
@@ -302,36 +324,24 @@ def get_overview(
             [x for x in (agent_id, project_id) if x],
         ).fetchall()
 
-        cov_row = con.execute(
-            f"""
-            SELECT
-                SUM(r.model_requests) AS total_tokenized,
-                SUM(r.priced_requests) AS priced_cnt
-            FROM daily_rollups r
-            {r_where}
-            """,
-            r_params,
-        ).fetchone()
+        has_in = int(totals_row["in_nn"] or 0) > 0
+        has_out = int(totals_row["out_nn"] or 0) > 0
+        has_cr = int(totals_row["cr_nn"] or 0) > 0
+        has_cw = int(totals_row["cw_nn"] or 0) > 0
+        has_rs = int(totals_row["rs_nn"] or 0) > 0
+        has_act = int(totals_row["act_nn"] or 0) > 0
+        has_est = int(totals_row["est_nn"] or 0) > 0
 
-        has_in = _has_non_null(con, where, params, "input_tokens")
-        has_out = _has_non_null(con, where, params, "output_tokens")
-        has_cr = _has_non_null(con, where, params, "cache_read_tokens")
-        has_cw = _has_non_null(con, where, params, "cache_write_tokens")
-        has_rs = _has_non_null(con, where, params, "reasoning_tokens")
-        has_act = _has_non_null(con, where, params, "actual_usd")
-        has_est = _has_non_null(con, where, params, "estimated_usd")
-
-        agent_has_tok: dict[str, tuple[bool, bool, bool]] = {}
-        for ar in agent_rows:
-            aid = ar["agent_id"]
-            aw, ap = _filter_clauses(date_from, date_to, aid, model, project_id, include_simulated, "e")
-            agent_has_tok[aid] = (
-                _has_non_null(con, aw, ap, "input_tokens"),
-                _has_non_null(con, aw, ap, "estimated_usd"),
-                _has_non_null(con, aw, ap, "actual_usd"),
+        agent_has_tok = {
+            ar["agent_id"]: (
+                int(ar["in_nn"] or 0) > 0,
+                int(ar["est_nn"] or 0) > 0,
+                int(ar["act_nn"] or 0) > 0,
             )
+            for ar in agent_rows
+        }
 
-        sim_row = con.execute("SELECT 1 FROM events WHERE measurement = 'simulated' LIMIT 1").fetchone()
+        sim_row = con.execute("SELECT 1 FROM daily_rollups WHERE measurement = 'simulated' LIMIT 1").fetchone()
 
     inp = int(totals_row["input_tokens"] or 0) if has_in else None
     out = int(totals_row["output_tokens"] or 0) if has_out else None
@@ -348,10 +358,12 @@ def get_overview(
 
     days_list = [r["day"] for r in daily_rows]
     req_cnt = int(totals_row["model_requests"] or 0)
+    tok_req_cnt = int(totals_row["tok_reqs"] or 0)
     err_cnt = int(totals_row["errors"] or 0)
     retry_cnt = int(totals_row["retries"] or 0)
+    priced_cnt = int(totals_row["priced_cnt"] or 0)
 
-    return {
+    result = {
         "totals": {
             "totalEvents": int(totals_row["total_events"] or 0),
             "sessions": sessions_count,
@@ -455,16 +467,16 @@ def get_overview(
             for r in top_sess_rows
         ],
         "pricingCoverage": {
-            "totalTokenizedRequests": int(cov_row["total_tokenized"] or 0),
-            "pricedRequests": int(cov_row["priced_cnt"] or 0),
-            "coverageShare": round(
-                int(cov_row["priced_cnt"] or 0) / int(cov_row["total_tokenized"]), 4
-            )
-            if int(cov_row["total_tokenized"] or 0) > 0
-            else None,
+            "totalTokenizedRequests": tok_req_cnt,
+            "pricedRequests": priced_cnt,
+            "coverageShare": round(priced_cnt / tok_req_cnt, 4) if tok_req_cnt > 0 else None,
         },
         "hasSimulatedData": sim_row is not None,
     }
+    if len(_OVERVIEW_CACHE) >= _OVERVIEW_CACHE_MAX:
+        _OVERVIEW_CACHE.clear()
+    _OVERVIEW_CACHE[cache_key] = (now_ts, result)
+    return result
 
 
 def get_agents_comparison(

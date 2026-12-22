@@ -4,11 +4,15 @@
   "private": true,
   "packageManager": "pnpm@10.0.0",
   "scripts": {
-    "dev": "pnpm --filter @agentscope/web dev",
-    "build": "pnpm --filter @agentscope/web build",
-    "typecheck": "pnpm -r typecheck",
-    "lint": "pnpm -r lint",
-    "test": "pnpm --filter @agentscope/web test",
-    "test:e2e": "pnpm --filter @agentscope/web test:e2e"
+    "bootstrap": "bash scripts/bootstrap.sh",
+    "dev": "node scripts/dev.mjs",
+    "dev:open": "node scripts/dev.mjs --open",
+    "start": "node scripts/dev.mjs --prod",
+    "build": "node scripts/run-pm.mjs --filter @agentscope/web build",
+    "typecheck": "node scripts/run-pm.mjs -r typecheck",
+    "lint": "node scripts/run-pm.mjs -r lint",
+    "test": "node scripts/run-pm.mjs --filter @agentscope/web test",
+    "test:e2e": "node scripts/run-pm.mjs --filter @agentscope/web test:e2e",
+    "doctor": ".venv/bin/python -m scanner.cli.main doctor"
   }
 }

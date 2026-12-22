@@ -124,11 +124,18 @@ class AdapterHealth(CamelModel):
 class ScanProgress(CamelModel):
     run_id: str = Field(alias="runId")
     status: Literal["running", "completed", "failed", "cancelled"] = "running"
+    mode: Literal["incremental", "full"] = "incremental"
     agents_discovered: int = Field(default=0, alias="agentsDiscovered")
+    files_discovered: int = Field(default=0, alias="filesDiscovered")
     files_examined: int = Field(default=0, alias="filesExamined")
+    files_read: int = Field(default=0, alias="filesRead")
     sessions_imported: int = Field(default=0, alias="sessionsImported")
     events_processed: int = Field(default=0, alias="eventsProcessed")
+    events_inserted: int = Field(default=0, alias="eventsInserted")
+    events_updated: int = Field(default=0, alias="eventsUpdated")
+    duplicates_skipped: int = Field(default=0, alias="duplicatesSkipped")
     unsupported_records: int = Field(default=0, alias="unsupportedRecords")
     elapsed_ms: int = Field(default=0, alias="elapsedMs")
     current_agent: Optional[str] = Field(default=None, alias="currentAgent")
+    diagnostics: list[str] = Field(default_factory=list)
     error: Optional[str] = None
