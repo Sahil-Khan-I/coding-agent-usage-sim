@@ -7,10 +7,10 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from scanner.adapters.base import DiscoveryContext
 from scanner.adapters.codex import CodexAdapter
-from scanner.adapters.copilot import CopilotAdapter
-from scanner.adapters.opencode import OpenCodeAdapter
 from scanner.adapters.registry import backfill_history, scan_all
 from scanner.analysis.diagnostics import audit_pricing_coverage, run_integrity_audit
 from scanner.analysis.queries import get_overview, list_sessions
@@ -18,7 +18,9 @@ from scanner.analysis.reconciliation import reconcile_agents
 from scanner.analysis.reports import ReportConfig, build_report_data, render_markdown
 from scanner.model_identity import resolve_model_identity
 from scanner.pricing import PricingRegistry
+from scanner.schemas import UsageEvent
 from scanner.storage.sqlite_store import SQLiteStore
+from tests.fixtures import isolate_agent_path_overrides
 
 
 def test_manual_pricing_calculation_fixture_decimal_exact() -> None:
@@ -95,7 +97,8 @@ def test_model_identity_preserves_ambiguity_and_overrides() -> None:
     assert ov.pricing_eligibility == "eligible"
 
 
-def test_codex_archived_and_sqlite_missing_rollout_and_backfill(tmp_path: Path) -> None:
+def test_codex_archived_and_sqlite_missing_rollout_and_backfill(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
     home = tmp_path / "home"
     codex_dir = home / ".codex"
     (codex_dir / "sessions" / "2026" / "12" / "20").mkdir(parents=True)
@@ -159,7 +162,366 @@ def test_codex_archived_and_sqlite_missing_rollout_and_backfill(tmp_path: Path) 
     assert "Historical Reconciliation & Pricing Coverage" in md
 
 
-def test_copilot_and_opencode_adapters(tmp_path: Path) -> None:
+def test_codex_parent_link_rescan_is_safe_and_idempotent(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
+    home = tmp_path / "home"
+    codex_root = home / ".codex"
+    sessions = codex_root / "sessions"
+    sessions.mkdir(parents=True)
+
+    rollouts = {
+        "parent-a": sessions / "parent-a.jsonl",
+        "parent-b": sessions / "parent-b.jsonl",
+        "child": sessions / "child.jsonl",
+        "orphan": sessions / "orphan.jsonl",
+        "missing-parent": sessions / "missing-parent.jsonl",
+        "sqlite-child": sessions / "sqlite-child.jsonl",
+        "ambiguous": sessions / "ambiguous.jsonl",
+        "existing-link": sessions / "existing-link.jsonl",
+    }
+    for path in rollouts.values():
+        path.write_text(
+            "\n".join([
+                json.dumps({
+                    "type": "session_meta",
+                    "timestamp": "2026-12-20T10:00:00Z",
+                    "payload": {"cwd": "/synthetic/project"},
+                }),
+                json.dumps({
+                    "type": "event_msg",
+                    "timestamp": "2026-12-20T10:00:01Z",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {
+                            "total_token_usage": {
+                                "input_tokens": 100,
+                                "cached_input_tokens": 0,
+                                "output_tokens": 10,
+                            },
+                        },
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+    adapter = CodexAdapter()
+    installation = adapter.discover(DiscoveryContext(home=home))[0]
+    store = SQLiteStore(tmp_path / "codex-parent.sqlite")
+    ctx = DiscoveryContext(home=home)
+    original_events = adapter.scan(installation).events
+    assert all(event.parent_session_id is None for event in original_events)
+    scan_all(store, ctx=ctx, agent_ids={"codex"})
+    store.ingest_events([UsageEvent(
+        id="synthetic-copilot-event",
+        agentId="copilot",
+        sessionId="copilot-unaffected",
+        timestamp="2026-12-20T10:00:00Z",
+        eventType="session_start",
+        sourceRecordId="synthetic-copilot-event",
+    )])
+
+    with store.connect() as db:
+        db.execute("""
+            UPDATE sessions
+            SET parent_session_id = 'codex-preexisting-parent'
+            WHERE session_id = 'codex_existing-link'
+        """)
+        assert db.execute(
+            """
+            SELECT COUNT(*) AS count FROM events
+            WHERE agent_id = 'codex' AND session_id = 'codex_existing-link'
+              AND parent_session_id IS NOT NULL
+            """
+        ).fetchone()["count"] == 0
+        store._recompute_sessions(db, {"codex_existing-link"})
+        preserved = db.execute(
+            "SELECT parent_session_id FROM sessions WHERE session_id = 'codex_existing-link'"
+        ).fetchone()["parent_session_id"]
+    assert preserved == "codex-preexisting-parent"
+
+    state_db = codex_root / "state_5.sqlite"
+    con = sqlite3.connect(state_db)
+    con.executescript(
+        """
+        CREATE TABLE threads (
+            id TEXT PRIMARY KEY,
+            rollout_path TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            model_provider TEXT,
+            cwd TEXT,
+            model TEXT
+        );
+        CREATE TABLE thread_spawn_edges (
+            parent_thread_id TEXT,
+            child_thread_id TEXT
+        );
+        """
+    )
+    thread_ids = {
+        "parent-a": "parent-thread-a",
+        "parent-b": "parent-thread-b",
+        "child": "child-thread",
+        "orphan": "orphan-thread",
+        "missing-parent": "missing-parent-thread",
+        "sqlite-child": "sqlite-child-thread",
+        "ambiguous": "ambiguous-thread",
+        "existing-link": "existing-link-thread",
+    }
+    con.executemany(
+        "INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                thread_ids[name],
+                str(path),
+                "2026-12-20T10:00:00Z",
+                None,
+                "openai",
+                "/synthetic/project",
+                "gpt-5.4",
+            )
+            for name, path in rollouts.items()
+        ],
+    )
+    con.execute(
+        "INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            "sqlite-parent-thread",
+            None,
+            "2026-12-20T10:00:00Z",
+            None,
+            "openai",
+            "/synthetic/project",
+            "gpt-5.4",
+        ),
+    )
+    con.executemany(
+        "INSERT INTO thread_spawn_edges VALUES (?, ?)",
+        [
+            (thread_ids["parent-a"], thread_ids["child"]),
+            (thread_ids["parent-a"], thread_ids["existing-link"]),
+            (thread_ids["parent-a"], thread_ids["ambiguous"]),
+            (thread_ids["parent-b"], thread_ids["ambiguous"]),
+            ("missing-parent-thread-id", thread_ids["missing-parent"]),
+            ("sqlite-parent-thread", thread_ids["sqlite-child"]),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    rescanned_events = adapter.scan(installation).events
+    by_session = {}
+    for event in rescanned_events:
+        by_session.setdefault(event.session_id, set()).add(event.parent_session_id)
+    assert by_session["codex_child"] == {"codex_parent-a"}
+    assert by_session["codex_orphan"] == {None}
+    assert by_session["codex_missing-parent"] == {None}
+    assert by_session["codex_sqlite-child"] == {"codex_sqlite-parent-thread"}
+    assert by_session["codex_ambiguous"] == {None}
+
+    incremental = scan_all(store, ctx=ctx, agent_ids={"codex"})
+    assert incremental.mode == "incremental"
+    with store.connect() as db:
+        assert db.execute(
+            """
+            SELECT COUNT(*) AS count FROM events
+            WHERE agent_id = 'codex' AND session_id = 'codex_child'
+              AND parent_session_id IS NOT NULL
+            """
+        ).fetchone()["count"] == 0
+        assert db.execute(
+            "SELECT 1 FROM sessions WHERE session_id = 'codex_sqlite-parent-thread'"
+        ).fetchone()
+
+    before_totals = get_overview(store)["totals"]
+
+    def fail_session_recompute(*_args):
+        raise RuntimeError("synthetic transaction failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_recompute_sessions", fail_session_recompute)
+        with pytest.raises(RuntimeError, match="synthetic transaction failure"):
+            store.ingest_events(rescanned_events)
+
+    with store.connect() as db:
+        rolled_back_parent = db.execute(
+            "SELECT parent_session_id FROM sessions WHERE session_id = 'codex_child'"
+        ).fetchone()["parent_session_id"]
+        rolled_back_event_parents = db.execute(
+            """
+            SELECT DISTINCT parent_session_id FROM events
+            WHERE agent_id = 'codex' AND session_id = 'codex_child'
+            """
+        ).fetchall()
+    assert rolled_back_parent is None
+    assert {row["parent_session_id"] for row in rolled_back_event_parents} == {None}
+
+    repaired = backfill_history(store, ctx=ctx, agent_ids={"codex"}, reprice=False)
+    assert repaired["status"] == "completed"
+    assert repaired["inserted"] == 0
+
+    repeated = backfill_history(store, ctx=ctx, agent_ids={"codex"}, reprice=False)
+    assert repeated["status"] == "completed"
+    assert repeated["inserted"] == 0
+
+    with store.connect() as db:
+        parent_by_session = {
+            row["session_id"]: row["parent_session_id"]
+            for row in db.execute("SELECT session_id, parent_session_id FROM sessions")
+        }
+        totals = get_overview(store)["totals"]
+    assert parent_by_session["codex_child"] == "codex_parent-a"
+    assert parent_by_session["codex_orphan"] is None
+    assert parent_by_session["codex_missing-parent"] is None
+    assert parent_by_session["codex_sqlite-child"] == "codex_sqlite-parent-thread"
+    assert parent_by_session["codex_sqlite-parent-thread"] is None
+    assert parent_by_session["codex_ambiguous"] is None
+    assert parent_by_session["codex_existing-link"] == "codex-preexisting-parent"
+    assert parent_by_session["copilot-unaffected"] is None
+    assert totals == before_totals
+    with store.connect() as db:
+        assert db.execute(
+            """
+            SELECT COUNT(*) AS count FROM events
+            WHERE agent_id = 'codex' AND session_id = 'codex_existing-link'
+              AND parent_session_id IS NOT NULL
+            """
+        ).fetchone()["count"] == 0
+
+
+def test_codex_parent_repair_scans_large_session_once(tmp_path: Path, monkeypatch) -> None:
+    event_count = 512
+    store = SQLiteStore(tmp_path / "large-codex-session.sqlite")
+    original_events = [
+        UsageEvent(
+            id=f"large-codex-event-{index}",
+            agentId="codex",
+            sessionId="codex-large-session",
+            timestamp="2026-12-20T10:00:00Z",
+            eventType="session_start",
+            sourceRecordId=f"large-codex-record-{index}",
+        )
+        for index in range(event_count)
+    ]
+    assert store.ingest_events(original_events)["inserted"] == event_count
+    rescanned_events = [
+        event.model_copy(update={"parent_session_id": "codex-large-parent"})
+        for event in original_events
+    ]
+
+    query_plans = []
+    with store.connect() as db:
+        query_plans = db.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT 1
+            FROM events INDEXED BY idx_events_session
+            WHERE agent_id = 'codex'
+              AND session_id = ?
+              AND parent_session_id IS NOT NULL
+              AND parent_session_id != ?
+            LIMIT 1
+            """,
+            ("codex-large-session", "codex-large-parent"),
+        ).fetchall()
+    assert any("idx_events_session" in row["detail"] for row in query_plans)
+
+    traced_statements = []
+    original_connect = store.connect
+
+    def traced_connect():
+        connection = original_connect()
+        connection.set_trace_callback(traced_statements.append)
+        return connection
+
+    monkeypatch.setattr(store, "connect", traced_connect)
+    result = store.ingest_events(rescanned_events)
+    assert result["skipped"] == event_count
+    assert result["sessions_touched"] == 1
+    conflict_probes = [
+        sql for sql in traced_statements
+        if "FROM events" in sql
+        and "parent_session_id IS NOT NULL" in sql
+        and "LIMIT 1" in sql
+    ]
+    assert len(conflict_probes) == 1
+    with store.connect() as db:
+        assert db.execute(
+            """
+            SELECT COUNT(*) AS count FROM events
+            WHERE session_id = 'codex-large-session'
+              AND parent_session_id = 'codex-large-parent'
+            """
+        ).fetchone()["count"] == event_count
+
+
+def test_codex_parent_repair_preflight_blocks_concurrent_conflict(tmp_path: Path, monkeypatch) -> None:
+    store = SQLiteStore(tmp_path / "codex-parent-concurrency.sqlite")
+    original_events = [
+        UsageEvent(
+            id=f"concurrent-event-{index}",
+            agentId="codex",
+            sessionId="codex-concurrent-session",
+            timestamp="2026-12-20T10:00:00Z",
+            eventType="session_start",
+            sourceRecordId=f"concurrent-record-{index}",
+        )
+        for index in range(2)
+    ]
+    store.ingest_events(original_events)
+    rescanned_events = [
+        event.model_copy(update={"parent_session_id": "codex-intended-parent"})
+        for event in original_events
+    ]
+    race_result = {"attempted": False, "blocked": False}
+    original_connect = store.connect
+
+    def connect_with_competing_writer():
+        connection = original_connect()
+
+        def race_before_parent_update(statement: str) -> None:
+            if (
+                race_result["attempted"]
+                or not statement.lstrip().upper().startswith("UPDATE EVENTS")
+                or "PARENT_SESSION_ID" not in statement.upper()
+            ):
+                return
+            race_result["attempted"] = True
+            competing = sqlite3.connect(store.db_path, timeout=0)
+            try:
+                competing.execute(
+                    "UPDATE events SET parent_session_id = ? WHERE id = ?",
+                    ("codex-racing-parent", "concurrent-event-1"),
+                )
+                competing.commit()
+            except sqlite3.OperationalError as exc:
+                race_result["blocked"] = "locked" in str(exc).lower()
+            finally:
+                competing.close()
+
+        connection.set_trace_callback(race_before_parent_update)
+        return connection
+
+    monkeypatch.setattr(store, "connect", connect_with_competing_writer)
+    repaired = store.ingest_events(rescanned_events)
+    assert repaired["sessions_touched"] == 1
+    assert race_result == {"attempted": True, "blocked": True}
+    with store.connect() as db:
+        parents = {
+            row["parent_session_id"]
+            for row in db.execute(
+                """
+                SELECT parent_session_id FROM events
+                WHERE session_id = 'codex-concurrent-session'
+                """
+            )
+        }
+    assert parents == {"codex-intended-parent"}
+
+
+def test_copilot_and_opencode_adapters(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
     home = tmp_path / "home"
     cop_sess = home / ".copilot" / "session-state" / "sess-abc"
     cop_sess.mkdir(parents=True)

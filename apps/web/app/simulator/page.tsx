@@ -118,8 +118,8 @@ export default function SimulatorPage() {
     return {
       tooltip: { trigger: "axis" },
       grid: { left: 145, right: 20, top: 14, bottom: 24 },
-      xAxis: { type: "value", axisLabel: { formatter: "${value}", color: "#5b615a", fontSize: 11 } },
-      yAxis: { type: "category", inverse: true, data: list.map((m) => m.modelId), axisLabel: { color: "#5b615a", fontSize: 11 } },
+      xAxis: { type: "value", axisLabel: { formatter: "${value}", color: "var(--chart-label)", fontSize: 11 } },
+      yAxis: { type: "category", inverse: true, data: list.map((m) => m.modelId), axisLabel: { color: "var(--chart-label)", fontSize: 11 } },
       series: [
         {
           name: "Simulated USD",

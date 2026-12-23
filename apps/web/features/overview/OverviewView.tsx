@@ -25,11 +25,15 @@ interface OverviewResponse {
     activeTimeMs: number;
     activeDays: number;
     longestStreak: number;
+    sessionsWithoutTokenBreakdown: number;
     inputTokens: number | null;
     outputTokens: number | null;
     cacheReadTokens: number | null;
     cacheWriteTokens: number | null;
     reasoningTokens: number | null;
+    totalTokens: number | null;
+    summaryOnlyTokens: number;
+    summaryOnlySessions: number;
     cacheHitShare: number | null;
     actualUsd: number | null;
     estimatedUsd: number | null;
@@ -42,6 +46,7 @@ interface OverviewResponse {
     outputTokens: number;
     cacheReadTokens: number;
     cacheWriteTokens: number;
+    summaryOnlyTokens: number;
     estimatedUsd: number;
   }>;
   hourly: Array<{ hour: number; requests: number; tokens: number; estimatedUsd: number }>;
@@ -54,6 +59,8 @@ interface OverviewResponse {
     inputTokens: number | null;
     outputTokens: number | null;
     cacheReadTokens: number | null;
+    summaryOnlyTokens: number;
+    summaryOnlySessions: number;
     estimatedUsd: number | null;
   }>;
   models: Array<{
@@ -65,6 +72,7 @@ interface OverviewResponse {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
+    cacheWriteTokens: number;
     estimatedUsd: number;
   }>;
   topProjects: Array<{ projectId: string; name: string; requests: number; tokens: number; estimatedUsd: number }>;
@@ -120,6 +128,7 @@ function groupPeriod(
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      summaryOnlyTokens: 0,
       estimatedUsd: 0,
     };
     prev.requests += d.requests;
@@ -128,6 +137,7 @@ function groupPeriod(
     prev.outputTokens += d.outputTokens;
     prev.cacheReadTokens += d.cacheReadTokens;
     prev.cacheWriteTokens += d.cacheWriteTokens;
+    prev.summaryOnlyTokens += d.summaryOnlyTokens;
     prev.estimatedUsd += d.estimatedUsd;
     buckets.set(key, prev);
   }
@@ -184,15 +194,15 @@ export function OverviewView() {
     if (chartMode === "tokens") {
       return {
         tooltip: { trigger: "axis" },
-        legend: { top: 0, right: 8, textStyle: { color: "#5b615a", fontSize: 11 } },
+        legend: { top: 0, right: 8, textStyle: { color: "var(--chart-label)", fontSize: 11 } },
         dataZoom: [{ type: "inside" }],
         grid: { left: 56, right: 16, top: 32, bottom: 28 },
-        xAxis: { type: "category", data: labels, axisLabel: { color: "#5b615a", fontSize: 11 } },
+        xAxis: { type: "category", data: labels, axisLabel: { color: "var(--chart-label)", fontSize: 11 } },
         yAxis: {
           type: "value",
-          splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } },
+          splitLine: { lineStyle: { color: "var(--chart-grid)", type: "dashed" } },
           axisLabel: {
-            color: "#5b615a",
+            color: "var(--chart-label)",
             fontSize: 11,
             formatter: (v: number) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1000 ? `${Math.round(v / 1000)}K` : `${v}`),
           },
@@ -201,6 +211,7 @@ export function OverviewView() {
           { name: "Uncached input", type: "bar", stack: "t", data: grouped.map((d) => d.inputTokens), itemStyle: { color: "#1f5c3a" } },
           { name: "Cache read", type: "bar", stack: "t", data: grouped.map((d) => d.cacheReadTokens), itemStyle: { color: "#79a8d8" } },
           { name: "Output", type: "bar", stack: "t", data: grouped.map((d) => d.outputTokens), itemStyle: { color: "#dc8566", borderRadius: [3, 3, 0, 0] } },
+          { name: "Session summary-only", type: "bar", stack: "t", data: grouped.map((d) => d.summaryOnlyTokens), itemStyle: { color: "#9b84bf", borderRadius: [3, 3, 0, 0] } },
         ],
       };
     }
@@ -232,11 +243,11 @@ export function OverviewView() {
       }
       return {
         tooltip: { trigger: "axis" },
-        legend: { top: 0, right: 8, textStyle: { color: "#5b615a", fontSize: 11 } },
+        legend: { top: 0, right: 8, textStyle: { color: "var(--chart-label)", fontSize: 11 } },
         dataZoom: [{ type: "inside" }],
         grid: { left: 54, right: 16, top: 32, bottom: 28 },
-        xAxis: { type: "category", data: labels, axisLabel: { color: "#5b615a", fontSize: 11 } },
-        yAxis: { type: "value", splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } }, axisLabel: { color: "#5b615a", fontSize: 11, formatter: "${value}" } },
+        xAxis: { type: "category", data: labels, axisLabel: { color: "var(--chart-label)", fontSize: 11 } },
+        yAxis: { type: "value", splitLine: { lineStyle: { color: "var(--chart-grid)", type: "dashed" } }, axisLabel: { color: "var(--chart-label)", fontSize: 11, formatter: "${value}" } },
         series,
       };
     }
@@ -247,11 +258,11 @@ export function OverviewView() {
     const curSlice = half > 2 ? grouped.slice(half) : grouped;
     return {
       tooltip: { trigger: "axis" },
-      legend: { top: 0, right: 8, textStyle: { color: "#5b615a", fontSize: 11 } },
+      legend: { top: 0, right: 8, textStyle: { color: "var(--chart-label)", fontSize: 11 } },
       dataZoom: [{ type: "inside" }],
       grid: { left: 52, right: 16, top: 32, bottom: 28 },
-      xAxis: { type: "category", data: curSlice.map((d) => d.day), axisLabel: { color: "#5b615a", fontSize: 11 } },
-      yAxis: { type: "value", splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } }, axisLabel: { color: "#5b615a", fontSize: 11, formatter: "${value}" } },
+      xAxis: { type: "category", data: curSlice.map((d) => d.day), axisLabel: { color: "var(--chart-label)", fontSize: 11 } },
+      yAxis: { type: "value", splitLine: { lineStyle: { color: "var(--chart-grid)", type: "dashed" } }, axisLabel: { color: "var(--chart-label)", fontSize: 11, formatter: "${value}" } },
       series: [
         {
           name: "API-equivalent USD",
@@ -266,7 +277,7 @@ export function OverviewView() {
                 type: "line" as const,
                 smooth: true,
                 symbol: "none",
-                lineStyle: { type: "dotted" as const, color: "#848a82" },
+                lineStyle: { type: "dotted" as const, color: "var(--chart-comparison)" },
                 data: curSlice.map((_, i) => prevSlice[i] ?? null),
               },
             ]
@@ -281,8 +292,8 @@ export function OverviewView() {
     return {
       tooltip: { trigger: "axis" },
       grid: { left: 36, right: 10, top: 14, bottom: 22 },
-      xAxis: { type: "category", data: hours.map((h) => `${String(h).padStart(2, "0")}`), axisLabel: { color: "#5b615a", fontSize: 10 } },
-      yAxis: { type: "value", splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } }, axisLabel: { color: "#5b615a", fontSize: 10 } },
+      xAxis: { type: "category", data: hours.map((h) => `${String(h).padStart(2, "0")}`), axisLabel: { color: "var(--chart-label)", fontSize: 10 } },
+      yAxis: { type: "value", splitLine: { lineStyle: { color: "var(--chart-grid)", type: "dashed" } }, axisLabel: { color: "var(--chart-label)", fontSize: 10 } },
       series: [
         {
           name: "Requests",
@@ -308,14 +319,19 @@ export function OverviewView() {
   const breakdownRows = useMemo(() => {
     if (!data) return [];
     if (breakdownTab === "models") {
-      return data.models.slice(0, 6).map((m) => ({
-        key: m.model,
-        label: m.model,
-        sub: `${m.provider || "unknown"} · ${m.requests.toLocaleString()} reqs`,
-        usd: m.pricedRequests === 0 ? null : m.estimatedUsd,
-        volume: m.requests,
-        href: linkWithFilters(`/explorer?model=${encodeURIComponent(m.model)}`),
-      }));
+      return data.models.slice(0, 6).map((m) => {
+        const tokens = m.inputTokens + m.outputTokens + m.cacheReadTokens + m.cacheWriteTokens;
+        const pricedRequests = m.pricedRequests ?? 0;
+        const tokenSummary = tokens > 0 ? `${formatTokens(tokens)} tokens` : "token telemetry unavailable";
+        return {
+          key: m.model,
+          label: m.model,
+          sub: `${m.provider || "unknown"} · ${m.requests.toLocaleString()} reqs · ${tokenSummary} · ${pricedRequests.toLocaleString()}/${m.requests.toLocaleString()} priced`,
+          usd: pricedRequests === 0 ? null : m.estimatedUsd,
+          volume: m.requests,
+          href: linkWithFilters(`/explorer?model=${encodeURIComponent(m.model)}`),
+        };
+      });
     }
     if (breakdownTab === "agents") {
       return data.agents.map((a) => ({
@@ -376,7 +392,7 @@ export function OverviewView() {
             "No observed agent telemetry in this filter window yet."
           ) : (
             <>
-              {formatTokens((t.inputTokens || 0) + (t.outputTokens || 0) + (t.cacheReadTokens || 0))} tokens across{" "}
+              {formatTokens(t.totalTokens)} tokens across{" "}
               {t.sessions.toLocaleString()} sessions —{" "}
               {t.estimatedUsd !== null && (t.estimatedUsd > 0 || (cov?.pricedRequests || 0) > 0)
                 ? `valued at ${formatUsd(t.estimatedUsd)} API-equivalent${
@@ -393,6 +409,12 @@ export function OverviewView() {
           {topModel ? ` (${topModel.model})` : ""}. Estimated API-equivalent values are kept strictly separate from
           actual billed invoices ({formatUsd(t?.actualUsd)}) and subscription spend.
         </p>
+        {t && t.sessionsWithoutTokenBreakdown > 0 && (
+          <p className="mt-2 text-xs text-[var(--ink-muted)] max-w-3xl">
+            {t.sessionsWithoutTokenBreakdown.toLocaleString()} of {t.sessions.toLocaleString()} sessions have no input/output token breakdown.
+            Source summary totals are shown separately when available; metadata-only sources such as Antigravity cannot contribute token counts.
+          </p>
+        )}
 
         {!loading && (!t || t.totalEvents === 0) && (
           <div className="mt-5 flex flex-wrap items-center gap-3 p-5 panel-surface">
@@ -428,6 +450,7 @@ export function OverviewView() {
                   cacheWriteTokens: t.cacheWriteTokens,
                   outputTokens: t.outputTokens,
                   reasoningTokens: t.reasoningTokens,
+                  summaryOnlyTokens: t.summaryOnlyTokens,
                   estimatedUsd: t.estimatedUsd !== null && (cov?.pricedRequests || 0) > 0 ? t.estimatedUsd : null,
                   pricingConfidence: (cov?.pricedRequests || 0) > 0 ? "registry" : "unavailable",
                   recordsCount: t.modelRequests,
@@ -439,11 +462,16 @@ export function OverviewView() {
                 1. Total Observed Consumption
               </div>
               <div className="font-editorial text-4xl sm:text-5xl font-semibold num-tabular mt-1">
-                {formatTokens((t.inputTokens || 0) + (t.outputTokens || 0) + (t.cacheReadTokens || 0))}
+                {formatTokens(t.totalTokens)}
               </div>
               <div className="text-xs text-[var(--ink-muted)] mt-1.5 font-mono-tech">
                 {formatTokens(t.inputTokens)} uncached · {formatTokens(t.cacheReadTokens)} cache read ({formatPct(t.cacheHitShare)}) · {formatTokens(t.outputTokens)} out
               </div>
+              {t.summaryOnlyTokens > 0 && (
+                <div className="text-xs text-[var(--ink-muted)] mt-1">
+                  Includes {formatTokens(t.summaryOnlyTokens)} from {t.summaryOnlySessions.toLocaleString()} session summaries; input/output split unavailable.
+                </div>
+              )}
             </button>
 
             <button
@@ -609,7 +637,7 @@ export function OverviewView() {
                           {row.label}
                         </span>
                         <span className="num-tabular font-semibold shrink-0 ml-2">
-                          {row.usd === null ? "Unpriced" : formatUsd(row.usd)}
+                          {row.usd === null ? "Estimate unavailable" : formatUsd(row.usd)}
                         </span>
                       </div>
                       <div className="h-2 rounded-full bg-[var(--surface-inset)] overflow-hidden">

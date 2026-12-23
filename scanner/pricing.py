@@ -247,7 +247,7 @@ class PricingRegistry:
 
         billing_mode = "local" if provider == "local" else "standard"
         lc_thresh = spec.get("longContextThreshold")
-        if lc_thresh and context_tokens and context_tokens > int(lc_thresh):
+        if lc_thresh and context_tokens and context_tokens >= int(lc_thresh):
             billing_mode = "long_context"
             p_in = Decimal(str(spec.get("longContextInputPer1M", p_in)))
             p_out = Decimal(str(spec.get("longContextOutputPer1M", p_out)))

@@ -16,6 +16,8 @@ interface AgentRow {
   sessions: number;
   activeDays: number;
   totalTokens: number | null;
+  summaryOnlyTokens: number;
+  summaryOnlySessions: number;
   inputTokens: number | null;
   outputTokens: number | null;
   cacheReadTokens: number | null;
@@ -135,7 +137,17 @@ export default function AgentsPage() {
                       </Link>
                     </td>
                     <td className="py-2.5 text-right num-tabular">{a.sessions}</td>
-                    <td className="py-2.5 text-right num-tabular">{formatTokens(a.totalTokens)}</td>
+                    <td
+                      className="py-2.5 text-right num-tabular"
+                      title={a.summaryOnlyTokens > 0 ? "Includes source session totals without an input/output breakdown." : undefined}
+                    >
+                      {formatTokens(a.totalTokens)}
+                      {a.summaryOnlyTokens > 0 && (
+                        <span className="block text-[10px] text-[var(--ink-faint)]">
+                          {formatTokens(a.summaryOnlyTokens)} summary-only
+                        </span>
+                      )}
+                    </td>
                     <td className="py-2.5 text-right num-tabular">{a.inputOutputRatio ?? "Unavailable"}</td>
                     <td className="py-2.5 text-right num-tabular">{formatPct(a.cacheHitShare)}</td>
                     <td className="py-2.5 text-right num-tabular">{formatDurationMs(a.avgSessionDurationMs)}</td>

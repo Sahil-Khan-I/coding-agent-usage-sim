@@ -10,6 +10,8 @@ export interface CalendarDay {
   day: string;
   weekday: number;
   tokens: number;
+  events: number;
+  summaryOnlyTokens: number;
   requests: number;
   toolCalls: number;
   sessions: number;
@@ -20,8 +22,8 @@ export interface CalendarDay {
 
 interface DayDrilldown {
   day: string;
-  summary: { tokens: number; requests: number; pricedRequests: number; estimatedUsd: number | null; peakHour: number | null };
-  agents: Array<{ agentId: string; requests: number; toolCalls: number; tokens: number; estimatedUsd: number | null }>;
+  summary: { tokens: number; summaryOnlyTokens: number; requests: number; pricedRequests: number; estimatedUsd: number | null; peakHour: number | null };
+  agents: Array<{ agentId: string; requests: number; toolCalls: number; tokens: number; summaryOnlyTokens: number; estimatedUsd: number | null }>;
   models: Array<{ model: string; provider: string; requests: number; tokens: number; estimatedUsd: number | null }>;
   projects: Array<{ projectId: string; name: string; requests: number; tokens: number; estimatedUsd: number }>;
   sessions: Array<{
@@ -36,9 +38,10 @@ interface DayDrilldown {
   }>;
 }
 
-type CalMetric = "tokens" | "estimatedUsd" | "requests" | "sessions" | "toolCalls" | "durationMs";
+type CalMetric = "events" | "tokens" | "estimatedUsd" | "requests" | "sessions" | "toolCalls" | "durationMs";
 
 const METRIC_LABELS: Record<CalMetric, string> = {
+  events: "Activity",
   tokens: "Tokens",
   estimatedUsd: "API-Equiv $",
   requests: "Requests",
@@ -62,7 +65,7 @@ export function ActivityCalendar({
   days: CalendarDay[];
   includeSimulated?: boolean;
 }) {
-  const [metric, setMetric] = useState<CalMetric>("tokens");
+  const [metric, setMetric] = useState<CalMetric>("events");
   const [range, setRange] = useState<"annual" | "monthly" | "weekly">("annual");
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [drilldown, setDrilldown] = useState<DayDrilldown | null>(null);
@@ -70,14 +73,18 @@ export function ActivityCalendar({
 
   const visibleGrid = useMemo(() => {
     const map = new Map(days.map((d) => [d.day, d]));
-    const count = range === "weekly" ? 7 : range === "monthly" ? 35 : 182; // 26 weeks compact annual view
+    const count = range === "weekly" ? 7 : range === "monthly" ? 35 : 365;
     const today = new Date();
-    const cells: Array<{ day: string; data?: CalendarDay }> = [];
-    for (let i = count - 1; i >= 0; i--) {
-      const dt = new Date(today);
-      dt.setDate(today.getDate() - i);
+    const firstDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() - count + 1);
+    const firstWeekday = range === "weekly" ? 0 : (firstDate.getDay() + 6) % 7;
+    const cells: Array<{ key: string; day?: string; data?: CalendarDay }> = [];
+    for (let i = 0; i < firstWeekday; i++) {
+      cells.push({ key: `padding-${i}` });
+    }
+    for (let i = 0; i < count; i++) {
+      const dt = new Date(firstDate.getFullYear(), firstDate.getMonth(), firstDate.getDate() + i);
       const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-      cells.push({ day: iso, data: map.get(iso) });
+      cells.push({ key: iso, day: iso, data: map.get(iso) });
     }
     return cells;
   }, [days, range]);
@@ -123,7 +130,7 @@ export function ActivityCalendar({
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
           <h2 className="text-base font-semibold">Activity Calendar</h2>
-          <p className="text-xs text-[var(--ink-muted)]">Click any day to open agents, models, projects, and sessions.</p>
+          <p className="text-xs text-[var(--ink-muted)]">Activity includes all recorded events; token totals are only available for some sources. Click a day for details.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-inset)] text-[11px]">
@@ -162,16 +169,20 @@ export function ActivityCalendar({
           aria-label="AI coding activity calendar"
         >
           {visibleGrid.map((cell) => {
+            const day = cell.day;
+            if (!day) {
+              return <span key={cell.key} aria-hidden="true" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />;
+            }
             const val = cell.data ? cell.data[metric] : 0;
             const lvl = levelFor(val);
-            const active = selectedDay === cell.day;
+            const active = selectedDay === day;
             return (
               <button
-                key={cell.day}
+                key={cell.key}
                 type="button"
-                onClick={() => openDay(cell.day)}
-                title={`${cell.day}: ${fmtMetric(val)}`}
-                aria-label={`${cell.day}, ${fmtMetric(val)}`}
+                onClick={() => openDay(day)}
+                title={`${day}: ${fmtMetric(val)} ${METRIC_LABELS[metric]}`}
+                aria-label={`${day}, ${fmtMetric(val)} ${METRIC_LABELS[metric]}`}
                 style={{ backgroundColor: INTENSITY_STYLES[lvl] }}
                 className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-[3px] border transition-transform hover:scale-125 cursor-pointer ${
                   active ? "border-[var(--ink)] ring-1 ring-[var(--ink)]" : "border-transparent"
@@ -183,7 +194,7 @@ export function ActivityCalendar({
       </div>
 
       <div className="flex items-center justify-between text-[11px] text-[var(--ink-faint)] mt-2">
-        <span>{visibleGrid[0]?.day} → {visibleGrid[visibleGrid.length - 1]?.day}</span>
+        <span>{visibleGrid.find((cell) => cell.day)?.day} → {visibleGrid.slice().reverse().find((cell) => cell.day)?.day}</span>
         <div className="flex items-center gap-1">
           <span>Less</span>
           {INTENSITY_STYLES.map((bg, i) => (
@@ -214,6 +225,11 @@ export function ActivityCalendar({
                   <div className="panel-subtle p-3">
                     <div className="text-[10px] uppercase text-[var(--ink-faint)]">Tokens</div>
                     <div className="text-lg font-semibold num-tabular">{formatTokens(drilldown.summary.tokens)}</div>
+                    {drilldown.summary.summaryOnlyTokens > 0 && (
+                      <div className="text-[10px] text-[var(--ink-muted)]">
+                        {formatTokens(drilldown.summary.summaryOnlyTokens)} session summary-only
+                      </div>
+                    )}
                   </div>
                   <div className="panel-subtle p-3">
                     <div className="text-[10px] uppercase text-[var(--ink-faint)]">API-Equivalent</div>
@@ -241,7 +257,9 @@ export function ActivityCalendar({
                         <div key={a.agentId} className="flex justify-between py-1 border-b border-[var(--border)]/60">
                           <span className="font-mono-tech font-medium">{a.agentId}</span>
                           <span className="num-tabular text-[var(--ink-muted)]">
-                            {a.requests.toLocaleString()} reqs · {a.estimatedUsd == null ? "Unpriced" : formatUsd(a.estimatedUsd)}
+                            {formatTokens(a.tokens)} tokens · {a.requests.toLocaleString()} reqs
+                            {" · "}{a.estimatedUsd == null ? "Unpriced" : formatUsd(a.estimatedUsd)}
+                            {a.summaryOnlyTokens > 0 ? ` · ${formatTokens(a.summaryOnlyTokens)} summary-only` : ""}
                           </span>
                         </div>
                       ))}

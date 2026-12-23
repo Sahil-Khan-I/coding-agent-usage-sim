@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from scanner.api.server import create_app
 from scanner.cli.main import main as cli_main
 from scanner.security.guards import validate_custom_directory
 from scanner.storage.sqlite_store import SQLiteStore
+from tests.fixtures import AGENT_PATH_OVERRIDE_ENV, isolate_agent_path_overrides
 
 
 def _write_jsonl(path: Path, *records: dict) -> None:
@@ -25,7 +27,8 @@ def _write_jsonl(path: Path, *records: dict) -> None:
     path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
 
 
-def test_claude_code_dedup_streaming_and_subagent(tmp_path: Path) -> None:
+def test_claude_code_dedup_streaming_and_subagent(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
     home = tmp_path
     ts = "2026-12-20T10:00:00+00:00"
     main_file = home / ".claude/projects/demo-app/sess-1.jsonl"
@@ -106,7 +109,8 @@ def test_claude_code_dedup_streaming_and_subagent(tmp_path: Path) -> None:
     assert len(tl["childSessions"]) == 1
 
 
-def test_codex_cumulative_deltas_incremental_and_corruption(tmp_path: Path) -> None:
+def test_codex_cumulative_deltas_incremental_and_corruption(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
     home = tmp_path
     sess = home / ".codex/sessions/2026/12/rollout-1.jsonl"
     _write_jsonl(
@@ -174,7 +178,8 @@ def test_codex_cumulative_deltas_incremental_and_corruption(tmp_path: Path) -> N
     assert ov2["totals"]["outputTokens"] == 300
 
 
-def test_gemini_reasoning_billing_and_cursor_null_semantics(tmp_path: Path) -> None:
+def test_gemini_reasoning_billing_and_cursor_null_semantics(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
     home = tmp_path
     chat = home / ".gemini/tmp/proj1/chats/c1.json"
     chat.parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +220,8 @@ def test_gemini_reasoning_billing_and_cursor_null_semantics(tmp_path: Path) -> N
     assert by_agent["cursor"]["estimatedUsd"] is None
 
 
-def test_security_guards_and_fastapi_endpoints(tmp_path: Path) -> None:
+def test_security_guards_and_fastapi_endpoints(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
     home = tmp_path / "home"
     home.mkdir()
     ssh_dir = home / ".ssh"
@@ -301,3 +307,82 @@ def test_sqlite_wal_and_cli_roundtrip(tmp_path: Path, capsys) -> None:
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["schemaVersion"] == 3
+
+
+def test_diagnostics_and_backfill_use_configured_home(tmp_path: Path, monkeypatch) -> None:
+    isolate_agent_path_overrides(monkeypatch)
+
+    configured_home = tmp_path / "configured-home"
+    decoy_home = tmp_path / "decoy-home"
+    for home, filename, input_tokens in (
+        (configured_home, "configured.json", 1200),
+        (decoy_home, "decoy-one.json", 99999),
+        (decoy_home, "decoy-two.json", 88888),
+    ):
+        chat = home / ".gemini" / "tmp" / "project" / "chats" / filename
+        chat.parent.mkdir(parents=True, exist_ok=True)
+        chat.write_text(
+            json.dumps({
+                "messages": [{
+                    "type": "gemini",
+                    "timestamp": "2026-12-20T12:00:00Z",
+                    "model": "gemini-2.5-pro",
+                    "tokens": {"input": input_tokens, "output": 75, "cached": 200, "thoughts": 0},
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setenv("HOME", str(decoy_home))
+    app = create_app(data_dir=tmp_path / "data", home_dir=configured_home, enable_watcher=False)
+    client = TestClient(app)
+
+    data_quality = client.get("/api/data-quality")
+    assert data_quality.status_code == 200
+    quality_agent = next(
+        agent for agent in data_quality.json()["reconciliation"]["agents"] if agent["agentId"] == "gemini_cli"
+    )
+    assert quality_agent["sourceSessionsDiscovered"] == 1
+
+    reconciliation = client.get("/api/diagnostics/reconciliation")
+    assert reconciliation.status_code == 200
+    recon_agent = next(
+        agent for agent in reconciliation.json()["agents"] if agent["agentId"] == "gemini_cli"
+    )
+    assert recon_agent["sourceSessionsDiscovered"] == 1
+
+    backfill = client.post(
+        "/api/backfill",
+        json={"agentIds": ["gemini_cli"], "reprice": False},
+    )
+    assert backfill.status_code == 200
+    assert backfill.json()["filesExamined"] == 1
+    overview = client.get("/api/overview")
+    assert overview.status_code == 200
+    assert overview.json()["totals"]["inputTokens"] == 1000
+
+    decoy_app = create_app(data_dir=tmp_path / "decoy-data", home_dir=decoy_home, enable_watcher=False)
+    decoy_client = TestClient(decoy_app)
+    decoy_quality = decoy_client.get("/api/data-quality")
+    assert decoy_quality.status_code == 200
+    decoy_quality_agent = next(
+        agent for agent in decoy_quality.json()["reconciliation"]["agents"] if agent["agentId"] == "gemini_cli"
+    )
+    assert decoy_quality_agent["sourceSessionsDiscovered"] == 2
+
+    decoy_reconciliation = decoy_client.get("/api/diagnostics/reconciliation")
+    assert decoy_reconciliation.status_code == 200
+    decoy_recon_agent = next(
+        agent for agent in decoy_reconciliation.json()["agents"] if agent["agentId"] == "gemini_cli"
+    )
+    assert decoy_recon_agent["sourceSessionsDiscovered"] == 2
+
+
+def test_isolate_agent_path_overrides_clears_fake_values(tmp_path: Path, monkeypatch) -> None:
+    fake_path = str(tmp_path / "fake-agent-data")
+    for name in AGENT_PATH_OVERRIDE_ENV:
+        monkeypatch.setenv(name, fake_path)
+
+    isolate_agent_path_overrides(monkeypatch)
+
+    assert all(name not in os.environ for name in AGENT_PATH_OVERRIDE_ENV)

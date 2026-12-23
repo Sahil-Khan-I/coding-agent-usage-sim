@@ -22,7 +22,6 @@ from scanner.analysis.queries import (
 from scanner.analysis.reconciliation import reconcile_agents
 from scanner.analysis.research import export_dataset
 from scanner.analysis.simulator import simulate_workload_routing
-from scanner.pricing import PricingRegistry
 from scanner.security.guards import get_data_dir
 from scanner.storage.sqlite_store import SQLiteStore
 

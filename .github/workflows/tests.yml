@@ -51,7 +51,7 @@ jobs:
           node-version: "22"
           cache: "pnpm"
       - name: Install workspace packages
-        run: pnpm install --frozen-lockfile || pnpm install
+        run: pnpm install --frozen-lockfile
       - name: Typecheck TypeScript packages
         run: pnpm -r typecheck
       - name: Run Vitest unit tests

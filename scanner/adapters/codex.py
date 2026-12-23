@@ -141,10 +141,11 @@ class CodexAdapter:
                 if dbp.is_file():
                     sqlite_dbs.append(dbp)
 
-        # Load thread metadata from Codex state_*.sqlite (read-only) for model fallback & missing-rollout historical sessions
+        # Load thread metadata from Codex state_*.sqlite (read-only) for model fallback and parent links.
         threads_by_id: dict[str, dict[str, Any]] = {}
         threads_by_rollout: dict[str, dict[str, Any]] = {}
-        parent_edges: dict[str, str] = {}
+        rollout_thread_ids: dict[str, set[str]] = {}
+        parent_edges: dict[str, set[str]] = {}
         for dbp in sqlite_dbs:
             con = open_sqlite_readonly(dbp)
             if not con:
@@ -155,7 +156,7 @@ class CodexAdapter:
                 if "thread_spawn_edges" in tables:
                     for p_tid, c_tid in cur.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"):
                         if p_tid and c_tid:
-                            parent_edges[str(c_tid)] = str(p_tid)
+                            parent_edges.setdefault(str(c_tid), set()).add(str(p_tid))
                 if "threads" in tables:
                     cols = {r[1] for r in cur.execute("PRAGMA table_info(threads)").fetchall()}
                     want = [
@@ -173,11 +174,17 @@ class CodexAdapter:
                             threads_by_id[tid] = rec
                             rp = rec.get("rollout_path")
                             if rp:
-                                threads_by_rollout[str(Path(str(rp)).name)] = rec
+                                rollout_name = str(Path(str(rp)).name)
+                                threads_by_rollout[rollout_name] = rec
+                                rollout_thread_ids.setdefault(rollout_name, set()).add(tid)
             except Exception:
                 pass
             finally:
                 con.close()
+
+        ambiguous_rollouts = {
+            rollout_name for rollout_name, thread_ids in rollout_thread_ids.items() if len(thread_ids) > 1
+        }
 
         seen_paths: set[Path] = set()
         dedup_files: list[Path] = []
@@ -210,7 +217,6 @@ class CodexAdapter:
             session_model: Optional[str] = state.get("session_model") or (
                 sanitize_model_label(str(thread_rec["model"])) if thread_rec and thread_rec.get("model") else None
             )
-            model_res_method = "session_metadata" if session_model else "unknown"
             project_id: Optional[str] = state.get("project_id")
             project_label: Optional[str] = state.get("project_label")
             if not project_id and thread_rec and thread_rec.get("cwd"):
@@ -220,13 +226,19 @@ class CodexAdapter:
             effort: Optional[str] = state.get("effort")
             sess_id = f"codex_{jf.stem}"
             parent_sess_id: Optional[str] = None
-            if thread_rec and str(thread_rec["id"]) in parent_edges:
-                ptid = parent_edges[str(thread_rec["id"])]
-                pt_rec = threads_by_id.get(ptid)
-                if pt_rec and pt_rec.get("rollout_path"):
-                    parent_sess_id = f"codex_{Path(str(pt_rec['rollout_path'])).stem}"
-                else:
-                    parent_sess_id = f"codex_{ptid}"
+            if thread_rec and jf.name not in ambiguous_rollouts:
+                parent_thread_ids = parent_edges.get(str(thread_rec["id"]), set())
+                if len(parent_thread_ids) == 1:
+                    parent_thread_id = next(iter(parent_thread_ids))
+                    parent_thread = threads_by_id.get(parent_thread_id)
+                    if parent_thread:
+                        parent_rollout = parent_thread.get("rollout_path")
+                        if parent_rollout:
+                            parent_rollout_name = str(Path(str(parent_rollout)).name)
+                            if parent_rollout_name not in ambiguous_rollouts:
+                                parent_sess_id = f"codex_{Path(str(parent_rollout)).stem}"
+                        else:
+                            parent_sess_id = f"codex_{parent_thread_id}"
             latest_ts = file_mtime_iso(jf) or now_utc_iso()
 
             for offset, obj in rec_iter:
@@ -255,6 +267,7 @@ class CodexAdapter:
                             provider="openai",
                             model=session_model,
                             sessionId=sess_id,
+                            parentSessionId=parent_sess_id,
                             projectId=project_id,
                             timestamp=ts,
                             durationMs=None,
@@ -275,7 +288,6 @@ class CodexAdapter:
                         break
                     if p.get("model"):
                         session_model = sanitize_model_label(str(p["model"]))
-                        model_res_method = "exact"
                     if p.get("effort"):
                         effort = str(p["effort"]).lower()
                 elif t == "response_item":
@@ -293,6 +305,7 @@ class CodexAdapter:
                                 provider=self.pricing.classify_provider(session_model) if session_model else "openai",
                                 model=session_model,
                                 sessionId=sess_id,
+                                parentSessionId=parent_sess_id,
                                 projectId=project_id,
                                 timestamp=ts,
                                 durationMs=None,
@@ -323,6 +336,7 @@ class CodexAdapter:
                                     provider=self.pricing.classify_provider(session_model) if session_model else "openai",
                                     model=session_model,
                                     sessionId=sess_id,
+                                    parentSessionId=parent_sess_id,
                                     projectId=project_id,
                                     timestamp=ts,
                                     durationMs=None,
@@ -379,6 +393,7 @@ class CodexAdapter:
                                     provider=calc.provider if session_model else "openai",
                                     model=session_model,
                                     sessionId=sess_id,
+                                    parentSessionId=parent_sess_id,
                                     projectId=project_id,
                                     timestamp=ts,
                                     durationMs=None,
@@ -424,6 +439,7 @@ class CodexAdapter:
                                 provider="openai",
                                 model=session_model,
                                 sessionId=sess_id,
+                                parentSessionId=parent_sess_id,
                                 projectId=project_id,
                                 timestamp=ts,
                                 durationMs=None,
@@ -472,12 +488,15 @@ class CodexAdapter:
                     continue
                 sess_id = f"codex_{Path(rp_str).stem}" if rp_str else f"codex_{tid}"
                 parent_sid: Optional[str] = None
-                if tid in parent_edges:
-                    ptid = parent_edges[tid]
+                parent_thread_ids = parent_edges.get(tid, set())
+                if len(parent_thread_ids) == 1:
+                    ptid = next(iter(parent_thread_ids))
                     pt_rec = threads_by_id.get(ptid)
                     if pt_rec and pt_rec.get("rollout_path"):
-                        parent_sid = f"codex_{Path(str(pt_rec['rollout_path'])).stem}"
-                    else:
+                        parent_rollout_name = str(Path(str(pt_rec["rollout_path"])).name)
+                        if parent_rollout_name not in ambiguous_rollouts:
+                            parent_sid = f"codex_{Path(str(pt_rec['rollout_path'])).stem}"
+                    elif pt_rec:
                         parent_sid = f"codex_{ptid}"
                 raw_m = rec.get("model")
                 m_clean = sanitize_model_label(str(raw_m)) if raw_m else None

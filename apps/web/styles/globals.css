@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
+  --chart-label: #5b615a;
+  --chart-grid: #e1e3dc;
+  --chart-comparison: #848a82;
   --canvas: #f6f5ef;
   --surface: #fffdf8;
   --surface-raised: #ffffff;
@@ -42,6 +46,10 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
+  --chart-label: #a6ada2;
+  --chart-grid: #2e342b;
+  --chart-comparison: #788074;
   --canvas: #161814;
   --surface: #1e211c;
   --surface-raised: #252922;
@@ -79,6 +87,158 @@
   --cal-2: #2b5936;
   --cal-3: #428f5a;
   --cal-4: #72cc93;
+}
+
+[data-theme="nord"] {
+  color-scheme: dark;
+  --chart-label: #d8dee9;
+  --chart-grid: #4c566a;
+  --chart-comparison: #a0a9ba;
+  --canvas: #2e3440;
+  --surface: #3b4252;
+  --surface-raised: #434c5e;
+  --surface-inset: #272d39;
+  --ink: #eceff4;
+  --ink-muted: #d8dee9;
+  --ink-faint: #a0a9ba;
+  --border: #4c566a;
+  --border-strong: #65738a;
+
+  --sage: #394d43;
+  --sage-ink: #d8e6d6;
+  --mint: #344d50;
+  --mint-ink: #c7eeee;
+  --peach: #513d38;
+  --peach-ink: #f4d0c3;
+  --lavender: #423d55;
+  --lavender-ink: #e3dcf5;
+  --sky: #344a59;
+  --sky-ink: #d4e5f0;
+  --butter: #514b35;
+  --butter-ink: #f3e5b3;
+
+  --accent: #88c0d0;
+  --accent-hover: #a3d3de;
+  --accent-soft: #3b515c;
+  --accent-ink: #2e3440;
+  --danger: #bf616a;
+  --danger-bg: #4a3038;
+
+  --shadow-tactile: 0 1px 0 rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2);
+  --shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --cal-0: #272d39;
+  --cal-1: #354a45;
+  --cal-2: #45675b;
+  --cal-3: #5a9079;
+  --cal-4: #88c0a3;
+}
+
+[data-theme="dracula"] {
+  color-scheme: dark;
+  --chart-label: #c9cbd5;
+  --chart-grid: #494b5d;
+  --chart-comparison: #9b9eae;
+  --canvas: #282a36;
+  --surface: #343746;
+  --surface-raised: #3c3f52;
+  --surface-inset: #21222c;
+  --ink: #f8f8f2;
+  --ink-muted: #c9cbd5;
+  --ink-faint: #9b9eae;
+  --border: #494b5d;
+  --border-strong: #626477;
+
+  --sage: #30433e;
+  --sage-ink: #b8f2d8;
+  --mint: #2c4144;
+  --mint-ink: #a8e8ed;
+  --peach: #4a3538;
+  --peach-ink: #ffb8ad;
+  --lavender: #44375c;
+  --lavender-ink: #e3c9ff;
+  --sky: #304257;
+  --sky-ink: #c7e0ff;
+  --butter: #49412e;
+  --butter-ink: #f5e6a8;
+
+  --accent: #bd93f9;
+  --accent-hover: #caa9fa;
+  --accent-soft: #3b3151;
+  --accent-ink: #282a36;
+  --danger: #ff6e78;
+  --danger-bg: #492a35;
+
+  --shadow-tactile: 0 1px 0 rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.22);
+  --shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --cal-0: #21222c;
+  --cal-1: #3a3150;
+  --cal-2: #59427a;
+  --cal-3: #8d65bd;
+  --cal-4: #bd93f9;
+}
+
+[data-theme="pastel-bubbles"] {
+  --chart-label: #6c5a75;
+  --chart-grid: #ecd8e9;
+  --chart-comparison: #907e98;
+  --canvas: #fff6fb;
+  --surface: #fffdfd;
+  --surface-raised: #ffffff;
+  --surface-inset: #f8eaf4;
+  --ink: #392b43;
+  --ink-muted: #6c5a75;
+  --ink-faint: #907e98;
+  --border: #ecd8e9;
+  --border-strong: #d9bed8;
+
+  --sage: #def4e5;
+  --sage-ink: #315a42;
+  --mint: #d4f2ef;
+  --mint-ink: #275b5d;
+  --peach: #ffe2dc;
+  --peach-ink: #75413e;
+  --lavender: #eee2ff;
+  --lavender-ink: #4c3b70;
+  --sky: #deedff;
+  --sky-ink: #315476;
+  --butter: #fff0cf;
+  --butter-ink: #66501c;
+
+  --accent: #b85f9a;
+  --accent-hover: #a34c86;
+  --accent-soft: #f5deef;
+  --accent-ink: #ffffff;
+  --danger: #b84d69;
+  --danger-bg: #ffe8ee;
+
+  --shadow-tactile: 0 2px 0 rgba(95, 55, 96, 0.08), 0 4px 12px rgba(178, 113, 162, 0.1);
+  --shadow-popover: 0 18px 42px rgba(122, 79, 125, 0.16), 0 3px 9px rgba(122, 79, 125, 0.08);
+  --cal-0: #f7eaf3;
+  --cal-1: #e9d9f4;
+  --cal-2: #d4d7f3;
+  --cal-3: #b8d9e8;
+  --cal-4: #94ccb6;
+}
+
+[data-theme="pastel-bubbles"] .panel-surface {
+  border-radius: 20px;
+  box-shadow: 0 8px 24px rgba(178, 113, 162, 0.08);
+}
+
+[data-theme="pastel-bubbles"] .panel-subtle {
+  border-radius: 16px;
+}
+
+[data-theme="pastel-bubbles"] .theme-bubbly {
+  background-image:
+    radial-gradient(circle at 8% 12%, rgba(245, 212, 236, 0.62), transparent 17rem),
+    radial-gradient(circle at 89% 36%, rgba(210, 230, 255, 0.62), transparent 19rem),
+    radial-gradient(circle at 40% 98%, rgba(209, 242, 222, 0.58), transparent 18rem);
+}
+
+[data-theme="pastel-bubbles"] .btn-tactile,
+[data-theme="pastel-bubbles"] .pastel-pill {
+  border-radius: 999px;
 }
 
 * {

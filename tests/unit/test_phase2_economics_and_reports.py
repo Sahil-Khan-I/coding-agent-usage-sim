@@ -248,3 +248,49 @@ def test_multipage_pdf_markdown_csv_zip_and_privacy(tmp_path: Path) -> None:
         names = set(zf.namelist())
         assert names == {"report.md", "report.pdf", "usage.csv", "models.csv", "pricing.json"}
         assert "sessions.csv" not in names
+
+
+def test_official_grok_and_antigravity_model_api_pricing() -> None:
+    reg = PricingRegistry.load()
+
+    standard = reg.calculate(
+        "grok-4.6",
+        input_tokens=100_000,
+        output_tokens=10_000,
+        cache_read_tokens=20_000,
+        context_tokens=199_999,
+        event_timestamp="2026-12-23T00:00:00Z",
+    )
+    assert standard.matched_model_id == "grok-4.6"
+    assert standard.unrounded_usd == Decimal("0.270000")
+
+    long_context = reg.calculate(
+        "grok-4.6",
+        input_tokens=100_000,
+        output_tokens=10_000,
+        cache_read_tokens=20_000,
+        context_tokens=200_000,
+        event_timestamp="2026-12-23T00:00:00Z",
+    )
+    assert long_context.billing_mode == "long_context"
+    assert long_context.unrounded_usd == Decimal("0.540000")
+
+    neon = reg.calculate(
+        "gemini-neon",
+        input_tokens=100_000,
+        output_tokens=20_000,
+        cache_read_tokens=10_000,
+        event_timestamp="2026-12-23T00:00:00Z",
+    )
+    assert neon.matched_model_id == "gemini-4-neon"
+    assert neon.unrounded_usd == Decimal("0.601500")
+
+    carbon = reg.calculate(
+        "gemini-carbon",
+        input_tokens=100_000,
+        output_tokens=20_000,
+        cache_read_tokens=10_000,
+        event_timestamp="2026-12-23T00:00:00Z",
+    )
+    assert carbon.matched_model_id == "gemini-4-carbon"
+    assert carbon.unrounded_usd == Decimal("0.802000")

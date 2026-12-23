@@ -16,6 +16,11 @@ from scanner.storage.sqlite_store import SQLiteStore
 _OVERVIEW_CACHE: dict[tuple, tuple[float, dict[str, Any]]] = {}
 _OVERVIEW_CACHE_TTL_SEC = 30.0
 _OVERVIEW_CACHE_MAX = 64
+_SUMMARY_ONLY_TOKEN_SQL = (
+    "CASE WHEN json_valid(e.metadata_json) "
+    "THEN COALESCE(CAST(json_extract(e.metadata_json, '$.totalTokensSummaryOnly') AS INTEGER), 0) "
+    "ELSE 0 END"
+)
 
 
 def invalidate_query_cache() -> None:
@@ -191,7 +196,14 @@ def get_overview(
             s_params.append(f"{date_to}T23:59:59.999999+00:00")
         s_where = "WHERE " + " AND ".join(s_clauses) if s_clauses else ""
         sess_agg = con.execute(
-            f"SELECT COUNT(*) AS cnt, SUM(COALESCE(s.duration_ms, 0)) AS active_ms FROM sessions s {s_where}",
+            f"""
+            SELECT COUNT(*) AS cnt,
+                   SUM(COALESCE(s.duration_ms, 0)) AS active_ms,
+                   SUM(CASE WHEN s.input_tokens IS NULL AND s.output_tokens IS NULL
+                                 AND s.cache_read_tokens IS NULL AND s.cache_write_tokens IS NULL
+                            THEN 1 ELSE 0 END) AS sessions_without_token_breakdown
+            FROM sessions s {s_where}
+            """,
             s_params,
         ).fetchone()
         sess_by_agent_rows = con.execute(
@@ -201,6 +213,38 @@ def get_overview(
         sess_by_agent = {r["agent_id"]: int(r["sessions"]) for r in sess_by_agent_rows}
         sessions_count = int(sess_agg["cnt"] or 0)
         active_ms = int(sess_agg["active_ms"] or 0)
+
+        event_where, event_params = _filter_clauses(
+            date_from, date_to, agent_id, model, project_id, include_simulated, "e"
+        )
+        summary_rows = con.execute(
+            f"""
+            SELECT e.agent_id,
+                   SUM({_SUMMARY_ONLY_TOKEN_SQL}) AS summary_only_tokens,
+                   SUM(CASE WHEN ({_SUMMARY_ONLY_TOKEN_SQL}) > 0 THEN 1 ELSE 0 END) AS summary_only_sessions
+            FROM events e
+            {event_where}
+            GROUP BY e.agent_id
+            """,
+            event_params,
+        ).fetchall()
+        summary_by_agent = {
+            r["agent_id"]: {
+                "tokens": int(r["summary_only_tokens"] or 0),
+                "sessions": int(r["summary_only_sessions"] or 0),
+            }
+            for r in summary_rows
+        }
+        summary_by_day_rows = con.execute(
+            f"""
+            SELECT e.day_local AS day, SUM({_SUMMARY_ONLY_TOKEN_SQL}) AS tokens
+            FROM events e
+            {event_where}
+            GROUP BY e.day_local
+            """,
+            event_params,
+        ).fetchall()
+        summary_by_day = {r["day"]: int(r["tokens"] or 0) for r in summary_by_day_rows}
 
         daily_rows = con.execute(
             f"""
@@ -348,6 +392,14 @@ def get_overview(
     cr = int(totals_row["cache_read_tokens"] or 0) if has_cr else None
     cw = int(totals_row["cache_write_tokens"] or 0) if has_cw else None
     rs = int(totals_row["reasoning_tokens"] or 0) if has_rs else None
+    summary_only_tokens = sum(row["tokens"] for row in summary_by_agent.values())
+    summary_only_sessions = sum(row["sessions"] for row in summary_by_agent.values())
+    has_breakdown_tokens = any((has_in, has_out, has_cr, has_cw))
+    total_tokens = (
+        (inp or 0) + (out or 0) + (cr or 0) + (cw or 0) + summary_only_tokens
+        if has_breakdown_tokens or summary_only_tokens > 0
+        else None
+    )
     act = round(float(totals_row["actual_usd"] or 0.0), 4) if has_act else None
     est = round(float(totals_row["estimated_usd"] or 0.0), 4) if has_est else None
 
@@ -367,6 +419,7 @@ def get_overview(
         "totals": {
             "totalEvents": int(totals_row["total_events"] or 0),
             "sessions": sessions_count,
+            "sessionsWithoutTokenBreakdown": int(sess_agg["sessions_without_token_breakdown"] or 0),
             "projects": int(totals_row["projects_count"] or 0),
             "models": int(totals_row["models_count"] or 0),
             "modelRequests": req_cnt,
@@ -383,6 +436,9 @@ def get_overview(
             "cacheReadTokens": cr,
             "cacheWriteTokens": cw,
             "reasoningTokens": rs,
+            "totalTokens": total_tokens,
+            "summaryOnlyTokens": summary_only_tokens,
+            "summaryOnlySessions": summary_only_sessions,
             "cacheHitShare": cache_share,
             "actualUsd": act,
             "estimatedUsd": est,
@@ -397,6 +453,7 @@ def get_overview(
                 "outputTokens": int(r["output_tokens"]),
                 "cacheReadTokens": int(r["cache_read_tokens"]),
                 "cacheWriteTokens": int(r["cache_write_tokens"]),
+                "summaryOnlyTokens": summary_by_day.get(r["day"], 0),
                 "estimatedUsd": round(float(r["estimated_usd"]), 4),
                 "actualUsd": round(float(r["actual_usd"]), 4),
             }
@@ -414,6 +471,8 @@ def get_overview(
                 "outputTokens": int(r["output_tokens"]) if agent_has_tok[r["agent_id"]][0] else None,
                 "cacheReadTokens": int(r["cache_read_tokens"]) if agent_has_tok[r["agent_id"]][0] else None,
                 "cacheWriteTokens": int(r["cache_write_tokens"]) if agent_has_tok[r["agent_id"]][0] else None,
+                "summaryOnlyTokens": summary_by_agent.get(r["agent_id"], {}).get("tokens", 0),
+                "summaryOnlySessions": summary_by_agent.get(r["agent_id"], {}).get("sessions", 0),
                 "estimatedUsd": round(float(r["estimated_usd"]), 4) if agent_has_tok[r["agent_id"]][1] else None,
                 "actualUsd": round(float(r["actual_usd"]), 4) if agent_has_tok[r["agent_id"]][2] else None,
             }
@@ -514,9 +573,13 @@ def get_agents_comparison(
         out = a["outputTokens"]
         cr = a["cacheReadTokens"]
         cw = a["cacheWriteTokens"]
-        tot_tok = None
-        if inp is not None or out is not None:
-            tot_tok = (inp or 0) + (out or 0) + (cr or 0) + (cw or 0)
+        summary_only_tokens = int(a.get("summaryOnlyTokens") or 0)
+        has_breakdown_tokens = any(value is not None for value in (inp, out, cr, cw))
+        tot_tok = (
+            (inp or 0) + (out or 0) + (cr or 0) + (cw or 0) + summary_only_tokens
+            if has_breakdown_tokens or summary_only_tokens > 0
+            else None
+        )
         io_ratio = round(inp / out, 2) if (inp is not None and out and out > 0) else None
         cache_share = None
         if inp is not None and cr is not None:
@@ -533,6 +596,8 @@ def get_agents_comparison(
             "sessions": a["sessions"],
             "activeDays": a["activeDays"],
             "totalTokens": tot_tok,
+            "summaryOnlyTokens": summary_only_tokens,
+            "summaryOnlySessions": int(a.get("summaryOnlySessions") or 0),
             "inputTokens": inp,
             "outputTokens": out,
             "cacheReadTokens": cr,

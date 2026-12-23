@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from scanner.adapters.base import (
     DiscoveryContext,
@@ -15,7 +16,12 @@ from scanner.adapters.base import (
     now_utc_iso,
     tool_category_to_event_type,
 )
-from scanner.parsers.readers import file_mtime_iso, parse_timestamp_iso, stream_jsonl_incremental
+from scanner.parsers.readers import (
+    file_mtime_iso,
+    open_sqlite_readonly,
+    parse_timestamp_iso,
+    stream_jsonl_incremental,
+)
 from scanner.pricing import PricingRegistry
 from scanner.schemas import (
     AdapterHealth,
@@ -93,6 +99,8 @@ class CopilotAdapter:
             historicalImport="supported",
             notes=[
                 "Parses ~/.copilot/session-state/*/events.jsonl including session.usage_record token breakdowns and tool executions.",
+                "Imports structured assistant_usage_events from ~/.copilot/session-store.db when available; these can overlap JSONL events and are deduplicated.",
+                "USD costs are API-equivalent estimates, not Copilot subscription charges; locally recorded AIU units are kept separate.",
                 "VS Code Copilot Chat extension cloud-only history without local token telemetry is not fabricated.",
             ],
         )
@@ -118,6 +126,12 @@ class CopilotAdapter:
             elif (base / "events.jsonl").exists():
                 event_files.append(base / "events.jsonl")
 
+        usage_dbs: list[Path] = []
+        for dp in installation.data_paths:
+            db_path = Path(dp) / "session-store.db"
+            if db_path.is_file() and db_path not in usage_dbs:
+                usage_dbs.append(db_path)
+
         seen_paths: set[Path] = set()
         dedup_files: list[Path] = []
         for p in sorted(event_files, key=str):
@@ -131,6 +145,9 @@ class CopilotAdapter:
         corrupted = 0
         unsupported = 0
         seen_usage_ids: set[str] = set()
+        session_contexts: dict[
+            str, tuple[Optional[str], Optional[str], Optional[str]]
+        ] = {}
 
         for jf in dedup_files:
             files_examined += 1
@@ -144,6 +161,7 @@ class CopilotAdapter:
             session_model: Optional[str] = state.get("session_model")
             project_id: Optional[str] = state.get("project_id")
             project_label: Optional[str] = state.get("project_label")
+            session_contexts[session_id] = (project_id, project_label, session_model)
             fallback_ts = file_mtime_iso(jf) or now_utc_iso()
 
             for offset, obj in rec_iter:
@@ -166,6 +184,11 @@ class CopilotAdapter:
                         project_label = safe_project_label(cwd)
                     if project_id and project_id in opts.excluded_project_ids:
                         break
+                    session_contexts[session_id] = (
+                        project_id,
+                        project_label,
+                        session_model,
+                    )
                     src_id = f"start:{raw_sid}:{offset}"
                     events.append(
                         UsageEvent(
@@ -206,6 +229,11 @@ class CopilotAdapter:
                     model = sanitize_model_label(raw_model) or session_model
                     if model:
                         session_model = model
+                    session_contexts[session_id] = (
+                        project_id,
+                        project_label,
+                        session_model,
+                    )
 
                     # Extract exact uncached input vs cache_read/cache_write from copilotUsage.tokenDetails if present
                     inp = int(usage.get("inputTokens") or 0)
@@ -318,6 +346,192 @@ class CopilotAdapter:
                 "project_label": project_label,
             }
             new_files_cp[f_key] = updated_cp
+
+        for db_path in sorted(usage_dbs, key=str):
+            files_examined += 1
+            try:
+                st = db_path.stat()
+                wal_path = Path(f"{db_path}-wal")
+                wal_stat = wal_path.stat() if wal_path.exists() else None
+            except OSError:
+                continue
+
+            f_key = str(db_path)
+            prev = new_files_cp.get(f_key)
+            wal_size = wal_stat.st_size if wal_stat else 0
+            wal_mtime_ns = wal_stat.st_mtime_ns if wal_stat else 0
+            if (
+                prev
+                and prev.mtime_ns == st.st_mtime_ns
+                and prev.size == st.st_size
+                and prev.state.get("wal_size") == wal_size
+                and prev.state.get("wal_mtime_ns") == wal_mtime_ns
+            ):
+                continue
+
+            con = open_sqlite_readonly(db_path)
+            if con is None:
+                continue
+            con.row_factory = sqlite3.Row
+            try:
+                table = con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'assistant_usage_events'"
+                ).fetchone()
+                if table is None:
+                    unsupported += 1
+                else:
+                    columns = {
+                        row["name"]
+                        for row in con.execute("PRAGMA table_info(assistant_usage_events)")
+                    }
+                    required = {
+                        "session_id",
+                        "created_at",
+                        "model",
+                        "input_tokens",
+                        "output_tokens",
+                    }
+                    if not required.issubset(columns):
+                        unsupported += 1
+                    else:
+                        optional = {
+                            name: name if name in columns else f"NULL AS {name}"
+                            for name in (
+                                "id",
+                                "event_id",
+                                "cache_read_tokens",
+                                "cache_write_tokens",
+                                "reasoning_tokens",
+                                "total_nano_aiu",
+                                "request_multiplier",
+                                "duration_ms",
+                            )
+                        }
+                        rows = con.execute(
+                            "SELECT "
+                            + ", ".join(
+                                [
+                                    "session_id",
+                                    "created_at",
+                                    "model",
+                                    "input_tokens",
+                                    "output_tokens",
+                                    *optional.values(),
+                                ]
+                            )
+                            + " FROM assistant_usage_events WHERE session_id IS NOT NULL"
+                        )
+                        for row in rows:
+                            raw_session_id = str(row["session_id"] or "")
+                            ts = parse_timestamp_iso(row["created_at"])
+                            if not raw_session_id or not ts:
+                                unsupported += 1
+                                continue
+
+                            session_id = f"copilot_{raw_session_id}"
+                            project_id, project_label, fallback_model = session_contexts.get(
+                                session_id, (None, None, None)
+                            )
+                            if project_id and project_id in opts.excluded_project_ids:
+                                continue
+
+                            model = sanitize_model_label(
+                                str(row["model"] or fallback_model or "")
+                            )
+                            raw_model = str(row["model"] or "")
+                            try:
+                                raw_input = int(row["input_tokens"] or 0)
+                                output = int(row["output_tokens"] or 0)
+                                cache_read = int(row["cache_read_tokens"] or 0)
+                                cache_write = int(row["cache_write_tokens"] or 0)
+                                reasoning = int(row["reasoning_tokens"] or 0)
+                            except (TypeError, ValueError):
+                                unsupported += 1
+                                continue
+
+                            input_tokens = max(0, raw_input - cache_read - cache_write)
+                            calc = self.pricing.calculate(
+                                model,
+                                input_tokens=input_tokens,
+                                output_tokens=output,
+                                cache_read_tokens=cache_read,
+                                cache_write_tokens=cache_write,
+                                reasoning_tokens=reasoning,
+                                context_tokens=input_tokens + cache_read + cache_write,
+                                event_timestamp=ts,
+                            )
+                            record_id = row["event_id"] or row["id"]
+                            if record_id is None:
+                                unsupported += 1
+                                continue
+                            src_id = (
+                                "session_store_usage:"
+                                + hashlib.sha256(str(record_id).encode("utf-8")).hexdigest()[:20]
+                            )
+                            metadata = {
+                                "projectLabel": project_label,
+                                "rawModel": raw_model or None,
+                                "costCalculation": calc.to_metadata(),
+                                "provenance": "copilot.assistant_usage_events",
+                            }
+                            if row["total_nano_aiu"] is not None:
+                                metadata["copilotTotalNanoAiu"] = int(row["total_nano_aiu"])
+                            if row["request_multiplier"] is not None:
+                                metadata["copilotRequestMultiplier"] = float(
+                                    row["request_multiplier"]
+                                )
+                            try:
+                                duration_ms = (
+                                    int(row["duration_ms"])
+                                    if row["duration_ms"] is not None
+                                    else None
+                                )
+                            except (TypeError, ValueError):
+                                duration_ms = None
+
+                            events.append(
+                                UsageEvent(
+                                    id=_stable_id(self.id, src_id),
+                                    agentId=self.id,
+                                    provider=calc.provider if model else "copilot",
+                                    model=model,
+                                    sessionId=session_id,
+                                    projectId=project_id,
+                                    timestamp=ts,
+                                    durationMs=duration_ms,
+                                    eventType="model_request",
+                                    tokens=TokenBreakdown(
+                                        input=input_tokens,
+                                        output=output,
+                                        cacheRead=cache_read,
+                                        cacheWrite=cache_write,
+                                        reasoning=reasoning,
+                                    ),
+                                    cost=CostBreakdown(
+                                        actualUsd=None,
+                                        estimatedUsd=calc.estimated_usd,
+                                        pricingVersion=calc.pricing_version,
+                                    ),
+                                    status="ok",
+                                    sourceRecordId=src_id,
+                                    sourceSchemaVersion="copilot-session-store-v1",
+                                    measurement="observed",
+                                    metadata=metadata,
+                                )
+                            )
+            except sqlite3.Error:
+                corrupted += 1
+            finally:
+                con.close()
+
+            new_files_cp[f_key] = FileCheckpoint(
+                path=f_key,
+                inode=st.st_ino,
+                size=st.st_size,
+                mtime_ns=st.st_mtime_ns,
+                byte_offset=st.st_size,
+                state={"wal_size": wal_size, "wal_mtime_ns": wal_mtime_ns},
+            )
 
         return ScanResult(
             events=events,

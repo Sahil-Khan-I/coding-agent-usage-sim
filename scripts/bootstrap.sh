@@ -52,7 +52,7 @@ echo "Installing Python dependencies into .venv..."
 
 echo ""
 echo "Installing frontend workspace dependencies..."
-"${PM[@]}" install --frozen-lockfile || "${PM[@]}" install
+"${PM[@]}" install --frozen-lockfile
 
 echo ""
 echo "Checking SQLite schema migrations (non-destructive)..."

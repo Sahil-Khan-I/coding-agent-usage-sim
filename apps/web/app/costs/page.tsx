@@ -169,10 +169,10 @@ export default function CostsPage() {
     const series = data?.subscriptionEconomics.breakEvenSeries || [];
     return {
       tooltip: { trigger: "axis" },
-      legend: { top: 0, textStyle: { color: "#5b615a", fontSize: 11 } },
+      legend: { top: 0, textStyle: { color: "var(--chart-label)", fontSize: 11 } },
       grid: { left: 52, right: 16, top: 30, bottom: 26 },
-      xAxis: { type: "category", data: series.map((s) => s.day), axisLabel: { color: "#5b615a", fontSize: 10 } },
-      yAxis: { type: "value", axisLabel: { formatter: "${value}", color: "#5b615a", fontSize: 10 }, splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } } },
+      xAxis: { type: "category", data: series.map((s) => s.day), axisLabel: { color: "var(--chart-label)", fontSize: 10 } },
+      yAxis: { type: "value", axisLabel: { formatter: "${value}", color: "var(--chart-label)", fontSize: 10 }, splitLine: { lineStyle: { color: "var(--chart-grid)", type: "dashed" } } },
       series: [
         {
           name: "Cumulative API-equivalent",

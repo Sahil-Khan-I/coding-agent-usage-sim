@@ -13,6 +13,12 @@ from scanner.analysis.queries import get_overview
 from scanner.pricing import PricingRegistry
 from scanner.storage.sqlite_store import SQLiteStore
 
+_SUMMARY_ONLY_TOKEN_SQL = (
+    "CASE WHEN json_valid(e.metadata_json) "
+    "THEN COALESCE(CAST(json_extract(e.metadata_json, '$.totalTokensSummaryOnly') AS INTEGER), 0) "
+    "ELSE 0 END"
+)
+
 
 def get_activity_calendar(
     store: SQLiteStore,
@@ -45,6 +51,36 @@ def get_activity_calendar(
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
 
     with store.connect() as con:
+        event_clauses = ["e.event_type = 'session_start'"]
+        event_params: list[Any] = []
+        if not include_simulated:
+            event_clauses.append("e.measurement != 'simulated'")
+        if date_from:
+            event_clauses.append("e.day_local >= ?")
+            event_params.append(date_from)
+        if date_to:
+            event_clauses.append("e.day_local <= ?")
+            event_params.append(date_to)
+        if agent_id:
+            event_clauses.append("e.agent_id = ?")
+            event_params.append(agent_id)
+        if model:
+            event_clauses.append("e.model = ?")
+            event_params.append(model)
+        if project_id:
+            event_clauses.append("e.project_id = ?")
+            event_params.append(project_id)
+        summary_rows = con.execute(
+            f"""
+            SELECT e.day_local AS day, SUM({_SUMMARY_ONLY_TOKEN_SQL}) AS tokens
+            FROM events e
+            WHERE {" AND ".join(event_clauses)}
+            GROUP BY e.day_local
+            """,
+            event_params,
+        ).fetchall()
+        summary_by_day = {r["day"]: int(r["tokens"] or 0) for r in summary_rows}
+
         daily_rows = con.execute(
             f"""
             SELECT
@@ -118,7 +154,8 @@ def get_activity_calendar(
         days.append({
             "day": r["day"],
             "weekday": wd,
-            "tokens": int(r["tokens"] or 0),
+            "tokens": int(r["tokens"] or 0) + summary_by_day.get(r["day"], 0),
+            "summaryOnlyTokens": summary_by_day.get(r["day"], 0),
             "inputTokens": int(r["input_tokens"] or 0),
             "outputTokens": int(r["output_tokens"] or 0),
             "cacheReadTokens": int(r["cache_read_tokens"] or 0),
@@ -162,6 +199,7 @@ def get_activity_calendar(
 
 def get_day_drilldown(store: SQLiteStore, day: str, include_simulated: bool = False) -> dict[str, Any]:
     meas_cond = "" if include_simulated else "AND r.measurement != 'simulated'"
+    event_meas_cond = "" if include_simulated else "AND e.measurement != 'simulated'"
     with store.connect() as con:
         agents = con.execute(
             f"""
@@ -175,6 +213,17 @@ def get_day_drilldown(store: SQLiteStore, day: str, include_simulated: bool = Fa
             """,
             (day,),
         ).fetchall()
+        summary_agent_rows = con.execute(
+            f"""
+            SELECT e.agent_id, SUM({_SUMMARY_ONLY_TOKEN_SQL}) AS tokens
+            FROM events e
+            WHERE e.day_local = ? AND e.event_type = 'session_start' {event_meas_cond}
+            GROUP BY e.agent_id
+            """,
+            (day,),
+        ).fetchall()
+        summary_by_agent = {r["agent_id"]: int(r["tokens"] or 0) for r in summary_agent_rows}
+        summary_only_tokens = sum(summary_by_agent.values())
 
         models = con.execute(
             f"""
@@ -233,7 +282,7 @@ def get_day_drilldown(store: SQLiteStore, day: str, include_simulated: bool = Fa
         ).fetchall()
 
     peak_hour = max(hours, key=lambda h: int(h["tokens"] or 0) + int(h["requests"] or 0), default=None)
-    total_tokens = sum(int(a["tokens"] or 0) for a in agents)
+    total_tokens = sum(int(a["tokens"] or 0) for a in agents) + summary_only_tokens
     total_usd = round(sum(float(a["estimated_usd"] or 0.0) for a in agents), 4)
     total_reqs = sum(int(a["requests"] or 0) for a in agents)
     total_priced = sum(int(a["priced_requests"] or 0) for a in agents)
@@ -242,6 +291,7 @@ def get_day_drilldown(store: SQLiteStore, day: str, include_simulated: bool = Fa
         "day": day,
         "summary": {
             "tokens": total_tokens,
+            "summaryOnlyTokens": summary_only_tokens,
             "requests": total_reqs,
             "pricedRequests": total_priced,
             "estimatedUsd": total_usd if total_priced > 0 else None,
@@ -252,7 +302,8 @@ def get_day_drilldown(store: SQLiteStore, day: str, include_simulated: bool = Fa
                 "agentId": a["agent_id"],
                 "requests": int(a["requests"] or 0),
                 "toolCalls": int(a["tool_calls"] or 0),
-                "tokens": int(a["tokens"] or 0),
+                "tokens": int(a["tokens"] or 0) + summary_by_agent.get(a["agent_id"], 0),
+                "summaryOnlyTokens": summary_by_agent.get(a["agent_id"], 0),
                 "estimatedUsd": round(float(a["estimated_usd"] or 0.0), 4) if int(a["priced_requests"] or 0) > 0 else None,
             }
             for a in agents
@@ -629,14 +680,24 @@ def get_wrapped_recap(
         key=lambda m: (m["inputTokens"] + m["outputTokens"] + m["cacheReadTokens"], m["requests"]),
         default=None,
     )
-    busiest_day = max(cal["days"], key=lambda d: (d["tokens"], d["requests"]), default=None)
+    busiest_day = max(
+        ov["daily"],
+        key=lambda d: (
+            d["inputTokens"] + d["outputTokens"] + d["cacheReadTokens"]
+            + d["cacheWriteTokens"] + d["summaryOnlyTokens"],
+            d["requests"],
+        ),
+        default=None,
+    )
     top_project = ov["topProjects"][0] if ov["topProjects"] else None
     largest_session = ov["topSessions"][0] if ov["topSessions"] else None
-    total_tokens = (t["inputTokens"] or 0) + (t["outputTokens"] or 0) + (t["cacheReadTokens"] or 0) + (t["cacheWriteTokens"] or 0)
+    total_tokens = t["totalTokens"] or 0
 
     return {
         "period": {"dateFrom": date_from, "dateTo": date_to},
         "totalTokens": total_tokens,
+        "summaryOnlyTokens": t["summaryOnlyTokens"],
+        "summaryOnlySessions": t["summaryOnlySessions"],
         "inputTokens": t["inputTokens"],
         "outputTokens": t["outputTokens"],
         "cacheReadTokens": t["cacheReadTokens"],
@@ -647,7 +708,17 @@ def get_wrapped_recap(
         "estimatedUsd": t["estimatedUsd"],
         "topAgent": top_agent,
         "topModel": top_model,
-        "busiestDay": busiest_day,
+        "busiestDay": (
+            {
+                "day": busiest_day["day"],
+                "tokens": busiest_day["inputTokens"] + busiest_day["outputTokens"]
+                + busiest_day["cacheReadTokens"] + busiest_day["cacheWriteTokens"]
+                + busiest_day["summaryOnlyTokens"],
+                "requests": busiest_day["requests"],
+            }
+            if busiest_day
+            else None
+        ),
         "topProject": {**top_project, "name": "Top Project (anonymized)"} if top_project else None,
         "largestSession": largest_session,
         "monthlyCalendar": cal["days"][-90:],

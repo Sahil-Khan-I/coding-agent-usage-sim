@@ -18,7 +18,7 @@ import {
   LayoutDashboard,
   ListTree,
   Menu,
-  Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -31,7 +31,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Sun,
   Terminal,
   X,
 } from "lucide-react";
@@ -92,6 +91,47 @@ const DATE_PRESETS: Array<{ value: GlobalFilterParams["preset"]; label: string }
   { value: "custom", label: "Custom" },
 ];
 
+const THEME_OPTIONS = [
+  { id: "current", label: "Current · Sage" },
+  { id: "dark", label: "Midnight" },
+  { id: "nord", label: "Nord" },
+  { id: "dracula", label: "Dracula" },
+  { id: "pastel-bubbles", label: "Pastel Bubbles" },
+] as const;
+
+type ThemeId = (typeof THEME_OPTIONS)[number]["id"];
+
+function isThemeId(value: string | null): value is ThemeId {
+  return THEME_OPTIONS.some((option) => option.id === value);
+}
+
+function ThemePicker({
+  theme,
+  onChange,
+}: {
+  theme: ThemeId;
+  onChange: (theme: ThemeId) => void;
+}) {
+  return (
+    <label className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]">
+      <Palette className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <select
+        aria-label="Choose color theme"
+        value={theme}
+        onChange={(event) => {
+          const next = THEME_OPTIONS.find((option) => option.id === event.currentTarget.value);
+          if (next) onChange(next.id);
+        }}
+        className="max-w-[145px] bg-transparent text-[11px] text-[var(--ink)] outline-none cursor-pointer"
+      >
+        {THEME_OPTIONS.map((option) => (
+          <option key={option.id} value={option.id}>{option.label}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function ObservatoryShell({
   children,
   onScanCompleted,
@@ -101,7 +141,7 @@ export function ObservatoryShell({
 }) {
   const pathname = usePathname();
   const { filters, setFilters, linkWithFilters } = useGlobalFilters();
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, setTheme] = useState<ThemeId>("current");
   const [collapsed, setCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -117,16 +157,20 @@ export function ObservatoryShell({
 
   useEffect(() => {
     const savedTheme = typeof window !== "undefined" ? localStorage.getItem("agentscope-theme") : null;
-    if (savedTheme === "dark" || (!savedTheme && window.matchMedia?.("(prefers-color-scheme: dark)").matches)) {
-      setTheme("dark");
-      document.documentElement.setAttribute("data-theme", "dark");
-    }
+    const initialTheme = isThemeId(savedTheme)
+      ? savedTheme
+      : savedTheme === "light"
+        ? "current"
+        : window.matchMedia?.("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "current";
+    setTheme(initialTheme);
+    document.documentElement.setAttribute("data-theme", initialTheme);
     const savedCol = typeof window !== "undefined" ? localStorage.getItem("agentscope-sidebar-collapsed") : null;
     if (savedCol === "1") setCollapsed(true);
   }, []);
 
-  const toggleTheme = () => {
-    const next = theme === "light" ? "dark" : "light";
+  const applyTheme = (next: ThemeId) => {
     setTheme(next);
     document.documentElement.setAttribute("data-theme", next);
     localStorage.setItem("agentscope-theme", next);
@@ -271,7 +315,11 @@ export function ObservatoryShell({
   );
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-[var(--canvas)] text-[var(--ink)]">
+    <div
+      className={`min-h-screen flex flex-col lg:flex-row bg-[var(--canvas)] text-[var(--ink)] ${
+        theme === "pastel-bubbles" ? "theme-bubbly" : ""
+      }`}
+    >
       {/* Collapsible Native Desktop Sidebar */}
       <aside
         className={`hidden lg:flex lg:flex-col shrink-0 border-r border-[var(--border)] bg-[var(--surface)] ${
@@ -346,14 +394,6 @@ export function ObservatoryShell({
                 Onboarding →
               </Link>
             )}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Toggle color theme"
-              className="p-1.5 rounded-md hover:bg-[var(--surface-inset)] text-[var(--ink-muted)] cursor-pointer"
-            >
-              {theme === "light" ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-            </button>
           </div>
         </div>
       </aside>
@@ -464,6 +504,8 @@ export function ObservatoryShell({
                 Demo
               </label>
 
+              <ThemePicker theme={theme} onChange={applyTheme} />
+
               <button
                 type="button"
                 onClick={toggleWatcher}
@@ -492,15 +534,6 @@ export function ObservatoryShell({
                 <Download className="w-3.5 h-3.5" />
                 <span>Export</span>
               </Link>
-
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label="Toggle color theme"
-                className="btn-tactile px-2 py-1.5 lg:hidden"
-              >
-                {theme === "light" ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-              </button>
             </div>
           </div>
 

@@ -14,6 +14,7 @@ export interface CostMicroscopeData {
   cacheWriteTokens?: number | null;
   outputTokens?: number | null;
   reasoningTokens?: number | null;
+  summaryOnlyTokens?: number | null;
   estimatedUsd?: number | null;
   pricingVersion?: string | null;
   pricingConfidence?: string | null;
@@ -49,6 +50,7 @@ export function CostMicroscope({
     `- Cache Write: ${formatTokens(data.cacheWriteTokens ?? null)}`,
     `- Output: ${formatTokens(data.outputTokens ?? null)}`,
     `- Reasoning: ${formatTokens(data.reasoningTokens ?? null)}`,
+    data.summaryOnlyTokens != null ? `- Session summary-only tokens (no input/output split): ${formatTokens(data.summaryOnlyTokens)}` : null,
     `- Estimated API-Equivalent: ${data.estimatedUsd == null ? "Unavailable (unpriced)" : formatUsd(data.estimatedUsd)}`,
     data.pricingVersion ? `- Pricing Version: \`${data.pricingVersion}\`` : null,
     data.pricingConfidence ? `- Pricing Confidence: \`${data.pricingConfidence}\`` : null,
@@ -112,6 +114,12 @@ export function CostMicroscope({
               <span className="font-mono-tech font-medium">{formatTokens((val as number | null) ?? null)}</span>
             </div>
           ))}
+          {data.summaryOnlyTokens != null && (
+            <div className="flex justify-between py-1.5 border-b border-[var(--border)]/70">
+              <span className="text-[var(--ink-muted)]">Session summary-only (no input/output split)</span>
+              <span className="font-mono-tech font-medium">{formatTokens(data.summaryOnlyTokens)}</span>
+            </div>
+          )}
         </div>
 
         {data.rates && (

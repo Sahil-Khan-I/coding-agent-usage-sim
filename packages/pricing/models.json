@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.3",
+  "version": "2026.12.4",
   "currency": "USD",
-  "updatedAt": "2026-12-22",
+  "updatedAt": "2026-12-23",
   "notes": "Verified public API list rates in USD per 1M tokens. Unknown models never silently inherit fallback pricing; pricingAvailability and effectiveDate are tracked per model.",
   "models": [
     {
@@ -293,6 +293,54 @@
       "officialSourceUrl": "https://ai.google.dev/gemini-api/docs/pricing",
       "effectiveDate": "2025-05-01",
       "lastVerifiedDate": "2026-12-22",
+      "currency": "USD",
+      "pricingAvailability": "official",
+      "historicalRates": []
+    },
+    {
+      "id": "gemini-4-neon",
+      "aliases": [
+        "gemini-4-neon",
+        "gemini-neon"
+      ],
+      "provider": "google",
+      "displayName": "Gemini 4 Neon",
+      "tier": "frontier",
+      "contextWindow": 1000000,
+      "inputPer1M": 3.0,
+      "outputPer1M": 15.0,
+      "cacheReadPer1M": 0.15,
+      "cacheWritePer1M": 0.0,
+      "reasoningIncludedInOutput": true,
+      "batchDiscount": 0.5,
+      "source": "Google Gemini Developer API Pricing",
+      "officialSourceUrl": "https://ai.google.dev/gemini-api/docs/pricing",
+      "effectiveDate": "2026-12-23",
+      "lastVerifiedDate": "2026-12-23",
+      "currency": "USD",
+      "pricingAvailability": "official",
+      "historicalRates": []
+    },
+    {
+      "id": "gemini-4-carbon",
+      "aliases": [
+        "gemini-4-carbon",
+        "gemini-carbon"
+      ],
+      "provider": "google",
+      "displayName": "Gemini 4 Carbon",
+      "tier": "frontier",
+      "contextWindow": 1000000,
+      "inputPer1M": 4.0,
+      "outputPer1M": 20.0,
+      "cacheReadPer1M": 0.2,
+      "cacheWritePer1M": 0.0,
+      "reasoningIncludedInOutput": true,
+      "batchDiscount": 0.5,
+      "source": "Google Gemini Developer API Pricing",
+      "officialSourceUrl": "https://ai.google.dev/gemini-api/docs/pricing",
+      "effectiveDate": "2026-12-23",
+      "lastVerifiedDate": "2026-12-23",
       "currency": "USD",
       "pricingAvailability": "official",
       "historicalRates": []
@@ -727,9 +775,35 @@
       "longContextOutputPer1M": 12.0,
       "longContextCacheReadPer1M": 1.0,
       "source": "xAI API Pricing",
-      "officialSourceUrl": "https://docs.x.ai/docs/models",
+      "officialSourceUrl": "https://docs.x.ai/developers/pricing",
       "effectiveDate": "2026-08-01",
-      "lastVerifiedDate": "2026-12-22",
+      "lastVerifiedDate": "2026-12-23",
+      "currency": "USD",
+      "pricingAvailability": "official",
+      "historicalRates": []
+    },
+    {
+      "id": "grok-4.6",
+      "aliases": [
+        "grok-4.6"
+      ],
+      "provider": "xai",
+      "displayName": "Grok 4.6",
+      "tier": "frontier",
+      "contextWindow": 500000,
+      "inputPer1M": 2.0,
+      "outputPer1M": 6.0,
+      "cacheReadPer1M": 0.5,
+      "cacheWritePer1M": 0.0,
+      "reasoningIncludedInOutput": true,
+      "longContextThreshold": 200000,
+      "longContextInputPer1M": 4.0,
+      "longContextOutputPer1M": 12.0,
+      "longContextCacheReadPer1M": 1.0,
+      "source": "xAI API Pricing",
+      "officialSourceUrl": "https://docs.x.ai/developers/pricing",
+      "effectiveDate": "2026-12-23",
+      "lastVerifiedDate": "2026-12-23",
       "currency": "USD",
       "pricingAvailability": "official",
       "historicalRates": []

@@ -130,10 +130,10 @@ export default function LocalEconomicsPage() {
     const curve = res?.breakEvenCurve || [];
     return {
       tooltip: { trigger: "axis" },
-      legend: { top: 0, textStyle: { color: "#5b615a", fontSize: 11 } },
+      legend: { top: 0, textStyle: { color: "var(--chart-label)", fontSize: 11 } },
       grid: { left: 54, right: 16, top: 30, bottom: 28 },
-      xAxis: { type: "category", data: curve.map((c) => `${c.monthlyTokensMillions}M`), axisLabel: { color: "#5b615a", fontSize: 11 } },
-      yAxis: { type: "value", axisLabel: { formatter: "${value}", color: "#5b615a", fontSize: 11 }, splitLine: { lineStyle: { color: "#e1e3dc", type: "dashed" } } },
+      xAxis: { type: "category", data: curve.map((c) => `${c.monthlyTokensMillions}M`), axisLabel: { color: "var(--chart-label)", fontSize: 11 } },
+      yAxis: { type: "value", axisLabel: { formatter: "${value}", color: "var(--chart-label)", fontSize: 11 }, splitLine: { lineStyle: { color: "var(--chart-grid)", type: "dashed" } } },
       series: [
         { name: "Local Ownership ($/mo)", type: "line", smooth: true, data: curve.map((c) => c.localOwnershipUsd), itemStyle: { color: "#1f5c3a" } },
         { name: "Cloud API Equivalent ($/mo)", type: "line", smooth: true, data: curve.map((c) => c.cloudApiUsd), itemStyle: { color: "#dc8566" } },

@@ -602,14 +602,52 @@ class SQLiteStore:
         now = dt.datetime.now(dt.timezone.utc).isoformat()
         inserted = 0
         skipped = 0
+        parent_links_updated = 0
         touched_sessions: set[str] = set()
         seen_projects: dict[str, Optional[str]] = {}
+        codex_parent_candidates: dict[str, set[str]] = {}
+        for ev in batch:
+            if ev.agent_id == "codex" and ev.parent_session_id:
+                codex_parent_candidates.setdefault(ev.session_id, set()).add(ev.parent_session_id)
 
         daily_acc: dict[tuple, list[Any]] = {}
         hourly_acc: dict[tuple, list[Any]] = {}
         tool_acc: dict[tuple, int] = defaultdict(int)
 
         with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            codex_parent_conflicts: set[str] = set()
+            for session_id, parent_ids in codex_parent_candidates.items():
+                if len(parent_ids) != 1:
+                    codex_parent_conflicts.add(session_id)
+                    continue
+                parent_id = next(iter(parent_ids))
+                session_row = con.execute(
+                    """
+                    SELECT parent_session_id
+                    FROM sessions
+                    WHERE session_id = ? AND agent_id = 'codex'
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if session_row and session_row["parent_session_id"] not in (None, parent_id):
+                    codex_parent_conflicts.add(session_id)
+                    continue
+                conflicting_event = con.execute(
+                    """
+                    SELECT 1
+                    FROM events INDEXED BY idx_events_session
+                    WHERE agent_id = 'codex'
+                      AND session_id = ?
+                      AND parent_session_id IS NOT NULL
+                      AND parent_session_id != ?
+                    LIMIT 1
+                    """,
+                    (session_id, parent_id),
+                ).fetchone()
+                if conflicting_event:
+                    codex_parent_conflicts.add(session_id)
+
             for ev in batch:
                 day_local, hour_local = _day_hour_local_from_iso(ev.timestamp)
                 if ev.project_id:
@@ -618,6 +656,69 @@ class SQLiteStore:
                 cost_calc = ev.metadata.get("costCalculation") if isinstance(ev.metadata, dict) else None
                 p_conf = cost_calc.get("pricingConfidence") if isinstance(cost_calc, dict) else None
                 b_mode = cost_calc.get("billingMode") if isinstance(cost_calc, dict) else "standard"
+                parent_session_id = ev.parent_session_id
+                if ev.agent_id == "codex" and (
+                    not parent_session_id
+                    or codex_parent_candidates.get(ev.session_id) != {parent_session_id}
+                    or ev.session_id in codex_parent_conflicts
+                ):
+                    parent_session_id = None
+
+                copilot_usage_fingerprint = (
+                    ev.session_id,
+                    ev.timestamp,
+                    ev.duration_ms,
+                    ev.model,
+                    ev.tokens.input,
+                    ev.tokens.output,
+                    ev.tokens.cache_read,
+                    ev.tokens.cache_write,
+                    ev.tokens.reasoning,
+                )
+                if (
+                    ev.agent_id == "copilot"
+                    and ev.event_type == "model_request"
+                    and ev.source_schema_version == "copilot-session-store-v1"
+                ):
+                    existing_usage = con.execute(
+                        """
+                        SELECT id, metadata_json
+                        FROM events
+                        WHERE agent_id = 'copilot'
+                          AND event_type = 'model_request'
+                          AND session_id = ?
+                          AND timestamp = ?
+                          AND duration_ms IS ?
+                          AND model IS ?
+                          AND input_tokens IS ?
+                          AND output_tokens IS ?
+                          AND cache_read_tokens IS ?
+                          AND cache_write_tokens IS ?
+                          AND reasoning_tokens IS ?
+                        LIMIT 1
+                        """,
+                        copilot_usage_fingerprint,
+                    ).fetchone()
+                    if existing_usage:
+                        aiu_metadata = {
+                            key: ev.metadata[key]
+                            for key in ("copilotTotalNanoAiu", "copilotRequestMultiplier")
+                            if key in ev.metadata
+                        }
+                        if aiu_metadata:
+                            existing_metadata = json.loads(existing_usage["metadata_json"] or "{}")
+                            if not isinstance(existing_metadata, dict):
+                                raise ValueError("Stored Copilot event metadata must be a JSON object")
+                            existing_metadata.update(aiu_metadata)
+                            existing_metadata["copilotUsageStoreProvenance"] = (
+                                "copilot.assistant_usage_events"
+                            )
+                            con.execute(
+                                "UPDATE events SET metadata_json = ? WHERE id = ?",
+                                (json.dumps(existing_metadata), existing_usage["id"]),
+                            )
+                        skipped += 1
+                        continue
 
                 cur = con.execute(
                     """
@@ -635,7 +736,7 @@ class SQLiteStore:
                         ev.provider,
                         ev.model,
                         ev.session_id,
-                        ev.parent_session_id,
+                        parent_session_id,
                         ev.project_id,
                         ev.timestamp,
                         day_local,
@@ -661,6 +762,31 @@ class SQLiteStore:
                 )
                 if cur.rowcount == 0:
                     skipped += 1
+                    if (
+                        ev.agent_id == "codex"
+                        and parent_session_id
+                        and ev.session_id not in codex_parent_conflicts
+                    ):
+                        updated = con.execute(
+                            """
+                            UPDATE events
+                            SET parent_session_id = ?
+                            WHERE id = ?
+                              AND agent_id = 'codex'
+                              AND session_id = ?
+                              AND source_record_id = ?
+                              AND parent_session_id IS NULL
+                            """,
+                            (
+                                parent_session_id,
+                                ev.id,
+                                ev.session_id,
+                                ev.source_record_id,
+                            ),
+                        )
+                        if updated.rowcount:
+                            parent_links_updated += 1
+                            touched_sessions.add(ev.session_id)
                     continue
                 inserted += 1
                 touched_sessions.add(ev.session_id)
@@ -758,7 +884,7 @@ class SQLiteStore:
                     """,
                     [(*k, *v) for k, v in daily_acc.items()],
                 )
-                self.bump_cache_epoch()
+
 
             if hourly_acc:
                 con.executemany(
@@ -806,6 +932,9 @@ class SQLiteStore:
                 )
 
             self._recompute_sessions(con, touched_sessions)
+
+        if daily_acc or parent_links_updated:
+            self.bump_cache_epoch()
 
         return {"inserted": inserted, "skipped": skipped, "sessions_touched": len(touched_sessions)}
 
@@ -1061,7 +1190,7 @@ class SQLiteStore:
                     reasoning_tokens, actual_usd, estimated_usd
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
-                    parent_session_id = excluded.parent_session_id,
+                    parent_session_id = COALESCE(excluded.parent_session_id, sessions.parent_session_id),
                     project_id = excluded.project_id,
                     started_at = excluded.started_at,
                     ended_at = excluded.ended_at,

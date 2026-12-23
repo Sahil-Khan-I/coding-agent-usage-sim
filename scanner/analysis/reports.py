@@ -220,6 +220,8 @@ def render_markdown(data: dict[str, Any]) -> str:
             "| Metric | Value | Provenance |",
             "| --- | ---: | --- |",
             f"| Sessions | {t['sessions']:,} | Observed |",
+            f"| Total Observed Tokens | {_fmt_tok(t['totalTokens'])} | Includes summary-only source totals where available |",
+            f"| Session Summary-only Tokens | {_fmt_tok(t['summaryOnlyTokens'])} | Observed; input/output split unavailable |",
             f"| Active Days | {t['activeDays']:,} | Calculated |",
             f"| Model Requests | {t['modelRequests']:,} | Observed |",
             f"| Tool Calls | {t['toolCalls']:,} | Observed |",
@@ -373,8 +375,8 @@ def render_html(data: dict[str, Any]) -> str:
   <div class="meta">Generated {html.escape(data['generatedAt'])} · Pricing {html.escape(data['costs']['pricingVersion'])}</div>
   <div class="grid">
     <div class="tile"><div class="k">Sessions</div><div class="v">{t['sessions']:,}</div></div>
-    <div class="tile"><div class="k">Uncached Input</div><div class="v">{_fmt_tok(t['inputTokens'])}</div></div>
-    <div class="tile"><div class="k">Cache Read</div><div class="v">{_fmt_tok(t['cacheReadTokens'])}</div></div>
+    <div class="tile"><div class="k">Total Observed Tokens</div><div class="v">{_fmt_tok(t['totalTokens'])}</div></div>
+    <div class="tile"><div class="k">Summary-only Tokens</div><div class="v">{_fmt_tok(t['summaryOnlyTokens'])}</div></div>
     <div class="tile"><div class="k">API-Equivalent</div><div class="v">{_fmt_usd(t['estimatedUsd'])}</div></div>
   </div>
   <h2>Models</h2>
@@ -444,8 +446,8 @@ def render_pdf_bytes(data: dict[str, Any], paper_size: str = "letter") -> bytes:
     cov_pct = f"{(cov.get('coverageShare') or 0) * 100:.1f}%" if cov.get("totalTokenizedRequests") else "N/A"
     cover_table = Table(
         [
-            ["Observed Sessions", "Uncached Input", "Cache Read", "API-Equivalent Value"],
-            [f"{t['sessions']:,}", _fmt_tok(t["inputTokens"]), _fmt_tok(t["cacheReadTokens"]), _fmt_usd(t["estimatedUsd"])],
+            ["Observed Sessions", "Total Observed Tokens", "Summary-only Tokens", "API-Equivalent Value"],
+            [f"{t['sessions']:,}", _fmt_tok(t["totalTokens"]), _fmt_tok(t["summaryOnlyTokens"]), _fmt_usd(t["estimatedUsd"])],
             ["Actual Billed API", "Subscriptions / mo", "Pricing Coverage", "Active Time"],
             [_fmt_usd(exp["actualBilledUsd"]), _fmt_usd(exp["subscriptionMonthlyUsd"]), cov_pct, f"{round((t['activeTimeMs'] or 0) / 3600000, 1)}h"],
         ],

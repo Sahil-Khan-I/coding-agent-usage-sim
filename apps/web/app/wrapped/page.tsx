@@ -9,6 +9,8 @@ import { ShellFrame } from "@/components/ShellFrame";
 
 interface WrappedData {
   totalTokens: number;
+  summaryOnlyTokens: number;
+  summaryOnlySessions: number;
   inputTokens: number | null;
   outputTokens: number | null;
   cacheReadTokens: number | null;
@@ -38,7 +40,7 @@ export default function WrappedPage() {
 
   const slides = data
     ? [
-        { k: "TOTAL CONSUMPTION", big: formatTokens(data.totalTokens), sub: `${formatTokens(data.inputTokens)} uncached · ${formatTokens(data.cacheReadTokens)} cached · ${formatTokens(data.outputTokens)} output`, bg: "var(--sage)", fg: "var(--sage-ink)" },
+        { k: "TOTAL CONSUMPTION", big: formatTokens(data.totalTokens), sub: `${formatTokens(data.inputTokens)} uncached · ${formatTokens(data.cacheReadTokens)} cached · ${formatTokens(data.outputTokens)} output${data.summaryOnlyTokens > 0 ? ` · ${formatTokens(data.summaryOnlyTokens)} session summary-only across ${data.summaryOnlySessions.toLocaleString()} sessions` : ""}`, bg: "var(--sage)", fg: "var(--sage-ink)" },
         { k: "MOST-USED CODING AGENT", big: data.topAgent?.agentId || "Unavailable", sub: data.topAgent ? `${data.topAgent.sessions.toLocaleString()} sessions · ${data.topAgent.modelRequests.toLocaleString()} requests` : "No sessions found", bg: "var(--mint)", fg: "var(--mint-ink)" },
         { k: "TOP MODEL BY VOLUME", big: data.topModel?.model || "Unavailable", sub: data.topModel ? `${data.topModel.provider || "unknown"} · ${data.topModel.requests.toLocaleString()} requests` : "No model data", bg: "var(--lavender)", fg: "var(--lavender-ink)" },
         { k: "CACHE UTILIZATION", big: formatPct(data.cacheHitShare), sub: `${formatTokens(data.cacheReadTokens)} tokens served from cache`, bg: "var(--sky)", fg: "var(--sky-ink)" },

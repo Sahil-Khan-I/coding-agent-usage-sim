@@ -11,6 +11,19 @@ AGENTS = {
 }
 CONFIG_ONLY = {"glm_openclaude", "windsurf"}
 PRIVATE_MARKER = "synthetic-private-item@example.invalid"
+AGENT_PATH_OVERRIDE_ENV = (
+    "CODEX_HOME",
+    "COPILOT_HOME",
+    "OPENCODE_DATA_DIR",
+    "XDG_DATA_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "APPDATA",
+)
+
+
+def isolate_agent_path_overrides(monkeypatch):
+    for name in AGENT_PATH_OVERRIDE_ENV:
+        monkeypatch.delenv(name, raising=False)
 
 
 def build_fixture(home, now):

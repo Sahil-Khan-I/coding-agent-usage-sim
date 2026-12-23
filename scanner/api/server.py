@@ -532,14 +532,14 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
     @app.get("/api/data-quality")
     def data_quality() -> dict[str, Any]:
         dq = get_data_quality(store, pricing=load_pricing())
-        dq["reconciliation"] = reconcile_agents(store, ctx=_ctx(), pricing=load_pricing())
+        dq["reconciliation"] = reconcile_agents(store, ctx=build_ctx(), pricing=load_pricing())
         dq["pricingAudit"] = audit_pricing_coverage(store, pricing=load_pricing())
         dq["integrity"] = run_integrity_audit(store, pricing=load_pricing())
         return dq
 
     @app.get("/api/diagnostics/reconciliation")
     def diagnostics_reconciliation() -> dict[str, Any]:
-        return reconcile_agents(store, ctx=_ctx(), pricing=load_pricing())
+        return reconcile_agents(store, ctx=build_ctx(), pricing=load_pricing())
 
     @app.get("/api/diagnostics/pricing-audit")
     def diagnostics_pricing_audit() -> dict[str, Any]:
@@ -553,7 +553,7 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
     def api_backfill(req: BackfillRequest) -> dict[str, Any]:
         res = backfill_history(
             store,
-            ctx=_ctx(),
+            ctx=build_ctx(),
             agent_ids=set(req.agentIds) if req.agentIds else None,
             date_from=req.dateFrom,
             date_to=req.dateTo,
