@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.4",
+  "version": "2026.12.5",
   "currency": "USD",
-  "updatedAt": "2026-12-23",
+  "updatedAt": "2026-12-29",
   "notes": "Verified public API list rates in USD per 1M tokens. Unknown models never silently inherit fallback pricing; pricingAvailability and effectiveDate are tracked per model.",
   "models": [
     {
@@ -880,6 +880,28 @@
       "officialSourceUrl": "https://www.anthropic.com/pricing",
       "effectiveDate": "2026-09-01",
       "lastVerifiedDate": "2026-12-22",
+      "currency": "USD",
+      "pricingAvailability": "official",
+      "historicalRates": []
+    },
+    {
+      "id": "mai-code-2-flash",
+      "aliases": [
+        "mai-code-2-flash"
+      ],
+      "provider": "microsoft",
+      "displayName": "MAI Code 2 Flash",
+      "tier": "light",
+      "contextWindow": 256000,
+      "inputPer1M": 0.05,
+      "outputPer1M": 0.25,
+      "cacheReadPer1M": 0.005,
+      "cacheWritePer1M": 0.0,
+      "reasoningIncludedInOutput": true,
+      "source": "Microsoft MAI / models.dev promotional rate (standard zsh.10/zsh.50 after May 2027)",
+      "officialSourceUrl": "https://models.dev/",
+      "effectiveDate": "2026-11-01",
+      "lastVerifiedDate": "2026-12-29",
       "currency": "USD",
       "pricingAvailability": "official",
       "historicalRates": []

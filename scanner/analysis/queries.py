@@ -116,6 +116,93 @@ def _has_non_null(con: Any, where: str, params: list[Any], col: str, extra: str 
     return row is not None
 
 
+def _compute_previous_period(
+    store: SQLiteStore,
+    *,
+    date_from: Optional[str],
+    date_to: Optional[str],
+    agent_id: Optional[str],
+    model: Optional[str],
+    project_id: Optional[str],
+    include_simulated: bool,
+) -> Optional[dict[str, Any]]:
+    if not date_from or not date_to:
+        return None
+    try:
+        d1 = dt.date.fromisoformat(date_from)
+        d2 = dt.date.fromisoformat(date_to)
+    except ValueError:
+        return None
+    span = max(1, (d2 - d1).days + 1)
+    prev_to = (d1 - dt.timedelta(days=1)).isoformat()
+    prev_from = (d1 - dt.timedelta(days=span)).isoformat()
+    r_where, r_params = _rollup_clauses(prev_from, prev_to, agent_id, model, project_id, include_simulated)
+    with store.connect() as con:
+        row = con.execute(
+            f"""
+            SELECT
+                SUM(r.model_requests) AS model_requests,
+                SUM(r.input_tokens) AS input_tokens,
+                SUM(r.output_tokens) AS output_tokens,
+                SUM(r.cache_read_tokens) AS cache_read_tokens,
+                SUM(r.estimated_usd) AS estimated_usd,
+                SUM(r.estimated_non_null) AS est_nn,
+                SUM(r.input_non_null) AS in_nn
+            FROM daily_rollups r
+            {r_where}
+            """,
+            r_params,
+        ).fetchone()
+    if not row or not row["model_requests"]:
+        return {"dateFrom": prev_from, "dateTo": prev_to, "modelRequests": 0, "totalTokens": 0, "estimatedUsd": None}
+    has_tok = int(row["in_nn"] or 0) > 0
+    has_est = int(row["est_nn"] or 0) > 0
+    tot_tok = (int(row["input_tokens"] or 0) + int(row["output_tokens"] or 0) + int(row["cache_read_tokens"] or 0)) if has_tok else None
+    return {
+        "dateFrom": prev_from,
+        "dateTo": prev_to,
+        "modelRequests": int(row["model_requests"] or 0),
+        "totalTokens": tot_tok,
+        "estimatedUsd": round(float(row["estimated_usd"] or 0.0), 4) if has_est else None,
+    }
+
+
+def get_budget_status(store: SQLiteStore) -> dict[str, Any]:
+    cfg = store.get_setting(
+        "budgets",
+        {"monthlyApiEquivLimitUsd": None, "monthlyActualSpendLimitUsd": None, "alertsEnabled": True},
+    )
+    month_start = dt.date.today().replace(day=1).isoformat()
+    with store.connect() as con:
+        row = con.execute(
+            """
+            SELECT
+                SUM(COALESCE(estimated_usd, 0.0)) AS est_usd,
+                SUM(COALESCE(actual_usd, 0.0)) AS act_usd
+            FROM daily_rollups
+            WHERE day_local >= ? AND measurement != 'simulated'
+            """,
+            (month_start,),
+        ).fetchone()
+        sub_row = con.execute(
+            "SELECT SUM(monthly_usd * COALESCE(fx_rate_to_usd, 1.0) * (1.0 + COALESCE(tax_rate_pct, 0.0)/100.0)) AS s FROM subscriptions"
+        ).fetchone()
+    month_api = round(float(row["est_usd"] or 0.0), 4) if row else 0.0
+    month_actual = round(float(row["act_usd"] or 0.0) + float(sub_row["s"] or 0.0), 4) if row else 0.0
+    api_lim = cfg.get("monthlyApiEquivLimitUsd")
+    act_lim = cfg.get("monthlyActualSpendLimitUsd")
+    return {
+        "monthStart": month_start,
+        "monthlyApiEquivLimitUsd": api_lim,
+        "monthlyActualSpendLimitUsd": act_lim,
+        "alertsEnabled": bool(cfg.get("alertsEnabled", True)),
+        "currentMonthApiEquivUsd": month_api,
+        "currentMonthActualSpendUsd": month_actual,
+        "apiEquivUtilization": round(month_api / api_lim, 4) if api_lim and api_lim > 0 else None,
+        "actualSpendUtilization": round(month_actual / act_lim, 4) if act_lim and act_lim > 0 else None,
+    }
+
+
 def get_overview(
     store: SQLiteStore,
     date_from: Optional[str] = None,
@@ -530,6 +617,15 @@ def get_overview(
             "pricedRequests": priced_cnt,
             "coverageShare": round(priced_cnt / tok_req_cnt, 4) if tok_req_cnt > 0 else None,
         },
+        "previousPeriod": _compute_previous_period(
+            store,
+            date_from=date_from,
+            date_to=date_to,
+            agent_id=agent_id,
+            model=model,
+            project_id=project_id,
+            include_simulated=include_simulated,
+        ),
         "hasSimulatedData": sim_row is not None,
     }
     if len(_OVERVIEW_CACHE) >= _OVERVIEW_CACHE_MAX:
@@ -747,6 +843,13 @@ def get_session_timeline(store: SQLiteStore, session_id: str) -> Optional[dict[s
     cost_spike_event = None
     max_step_cost = -1.0
 
+    model_buckets: dict[str, dict[str, Any]] = {}
+    tool_cat_counts: Counter[str] = Counter()
+    model_switches: list[dict[str, Any]] = []
+    last_req_model: Optional[str] = None
+    tokenized_reqs = 0
+    priced_reqs = 0
+
     for r in ev_rows:
         meta = json.loads(r["metadata_json"] or "{}")
         inp = r["input_tokens"]
@@ -761,6 +864,47 @@ def get_session_timeline(store: SQLiteStore, session_id: str) -> Optional[dict[s
         if step_cost > max_step_cost and step_cost > 0:
             max_step_cost = step_cost
             cost_spike_event = r["id"]
+
+        if r["event_type"] == "model_request":
+            m_key = r["model"] or "unknown"
+            mb = model_buckets.setdefault(
+                m_key,
+                {
+                    "model": r["model"],
+                    "provider": r["provider"],
+                    "requests": 0,
+                    "pricedRequests": 0,
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "cacheReadTokens": 0,
+                    "cacheWriteTokens": 0,
+                    "reasoningTokens": 0,
+                    "estimatedUsd": 0.0,
+                },
+            )
+            mb["requests"] += 1
+            if inp is not None or out is not None:
+                tokenized_reqs += 1
+                mb["inputTokens"] += int(inp or 0)
+                mb["outputTokens"] += int(out or 0)
+                mb["cacheReadTokens"] += int(cr or 0)
+                mb["cacheWriteTokens"] += int(cw or 0)
+                mb["reasoningTokens"] += int(rs or 0)
+            if r["estimated_usd"] is not None:
+                priced_reqs += 1
+                mb["pricedRequests"] += 1
+                mb["estimatedUsd"] += float(r["estimated_usd"])
+            if r["model"]:
+                if last_req_model and last_req_model != r["model"]:
+                    model_switches.append({
+                        "eventId": r["id"],
+                        "timestamp": r["timestamp"],
+                        "fromModel": last_req_model,
+                        "toModel": r["model"],
+                    })
+                last_req_model = r["model"]
+        if meta.get("toolCategory"):
+            tool_cat_counts[str(meta["toolCategory"])] += 1
 
         events.append({
             "id": r["id"],
@@ -794,6 +938,37 @@ def get_session_timeline(store: SQLiteStore, session_id: str) -> Optional[dict[s
             "metadata": meta,
         })
 
+    top_requests = sorted(
+        [
+            {
+                "id": e["id"],
+                "timestamp": e["timestamp"],
+                "model": e["model"],
+                "inputTokens": e["tokens"]["input"],
+                "outputTokens": e["tokens"]["output"],
+                "cacheReadTokens": e["tokens"]["cacheRead"],
+                "estimatedUsd": e["cost"]["estimatedUsd"],
+                "totalTokens": (e["tokens"]["input"] or 0) + (e["tokens"]["output"] or 0) + (e["tokens"]["cacheRead"] or 0) + (e["tokens"]["cacheWrite"] or 0),
+            }
+            for e in events
+            if e["eventType"] == "model_request" and (e["tokens"]["input"] is not None or e["tokens"]["output"] is not None)
+        ],
+        key=lambda x: (x["estimatedUsd"] or 0.0, x["totalTokens"]),
+        reverse=True,
+    )[:5]
+
+    model_breakdown = sorted(
+        [
+            {
+                **mb,
+                "estimatedUsd": round(mb["estimatedUsd"], 6) if mb["pricedRequests"] > 0 else None,
+            }
+            for mb in model_buckets.values()
+        ],
+        key=lambda x: (x["estimatedUsd"] or 0.0, x["inputTokens"] + x["outputTokens"]),
+        reverse=True,
+    )
+
     return {
         "session": {
             "sessionId": sess["session_id"],
@@ -821,6 +996,15 @@ def get_session_timeline(store: SQLiteStore, session_id: str) -> Optional[dict[s
         },
         "childSessions": [dict(c) for c in children],
         "costSpikeEventId": cost_spike_event,
+        "modelBreakdown": model_breakdown,
+        "modelSwitches": model_switches,
+        "topRequests": top_requests,
+        "toolCategories": [{"category": k, "count": v} for k, v in tool_cat_counts.most_common()],
+        "pricingCoverage": {
+            "totalRequests": tokenized_reqs,
+            "pricedRequests": priced_reqs,
+            "coverageShare": round(priced_reqs / tokenized_reqs, 4) if tokenized_reqs > 0 else None,
+        },
         "events": events,
     }
 

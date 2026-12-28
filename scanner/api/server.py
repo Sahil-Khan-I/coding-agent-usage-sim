@@ -38,6 +38,7 @@ from scanner.analysis.phase3 import (
 )
 from scanner.analysis.queries import (
     get_agents_comparison,
+    get_budget_status,
     get_context_profile,
     get_overview,
     get_project_detail,
@@ -208,6 +209,12 @@ class BrandSettingsRequest(BaseModel):
     appName: str = "AgentScope"
     accentLabel: Optional[str] = None
     optInContentInspection: bool = False
+
+
+class BudgetSettingsRequest(BaseModel):
+    monthlyApiEquivLimitUsd: Optional[float] = None
+    monthlyActualSpendLimitUsd: Optional[float] = None
+    alertsEnabled: bool = True
 
 
 def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None, enable_watcher: bool = True) -> FastAPI:
@@ -952,6 +959,22 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
         store.set_setting("branding", {"appName": req.appName[:40], "accentLabel": (req.accentLabel or "")[:60]})
         store.set_setting("optInContentInspection", bool(req.optInContentInspection))
         return {"ok": True}
+
+    @app.get("/api/settings/budgets")
+    def get_budgets() -> dict[str, Any]:
+        return get_budget_status(store)
+
+    @app.put("/api/settings/budgets")
+    def update_budgets(req: BudgetSettingsRequest) -> dict[str, Any]:
+        store.set_setting(
+            "budgets",
+            {
+                "monthlyApiEquivLimitUsd": req.monthlyApiEquivLimitUsd if req.monthlyApiEquivLimitUsd and req.monthlyApiEquivLimitUsd > 0 else None,
+                "monthlyActualSpendLimitUsd": req.monthlyActualSpendLimitUsd if req.monthlyActualSpendLimitUsd and req.monthlyActualSpendLimitUsd > 0 else None,
+                "alertsEnabled": bool(req.alertsEnabled),
+            },
+        )
+        return get_budget_status(store)
 
     @app.post("/api/settings/custom-dirs")
     def add_custom_dir(req: CustomDirRequest) -> dict[str, Any]:

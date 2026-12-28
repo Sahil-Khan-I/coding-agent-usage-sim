@@ -93,6 +93,8 @@ class PricingRegistry:
             return "zhipu"
         if "kimi" in m or "moonshot" in m:
             return "moonshot"
+        if "mai-" in m or m.startswith("mai"):
+            return "microsoft"
         if "deepseek" in m:
             return "deepseek"
         if "qwen" in m:
