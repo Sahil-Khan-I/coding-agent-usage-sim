@@ -2,16 +2,17 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, ArrowRight, Terminal, FolderGit2, Bot, Cpu, Layers } from "lucide-react";
+import { Search, ArrowRight, Terminal, FolderGit2, Bot, Cpu, Layers, Palette, RefreshCw } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { apiGet } from "@/lib/api";
 
 interface PaletteItem {
   id: string;
-  kind: "page" | "session" | "project" | "agent" | "model";
+  kind: "page" | "session" | "project" | "agent" | "model" | "action";
   label: string;
   sub: string;
-  href: string;
+  href?: string;
+  run?: () => void;
 }
 
 const STATIC_PAGES: PaletteItem[] = [
@@ -40,10 +41,14 @@ export function CommandPalette({
   open,
   onClose,
   linkWithFilters,
+  onTriggerScan,
+  onSwitchTheme,
 }: {
   open: boolean;
   onClose: () => void;
   linkWithFilters: (p: string) => string;
+  onTriggerScan?: () => void;
+  onSwitchTheme?: (themeId: string) => void;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -100,21 +105,58 @@ export function CommandPalette({
     };
   }, [open]);
 
+  const actionItems = useMemo<PaletteItem[]>(() => {
+    const acts: PaletteItem[] = [];
+    if (onTriggerScan) {
+      acts.push({
+        id: "act-scan",
+        kind: "action",
+        label: "Action: Run Incremental Scan",
+        sub: "Scan local coding agent logs for new sessions",
+        run: onTriggerScan,
+      });
+    }
+    if (onSwitchTheme) {
+      for (const [tid, tlabel] of [
+        ["dark", "Theme: Dark · Graphite Lime"],
+        ["current", "Theme: Light · Ivory Sage"],
+        ["nord", "Theme: Nord"],
+        ["dracula", "Theme: Dracula"],
+      ] as const) {
+        acts.push({
+          id: `act-theme-${tid}`,
+          kind: "action",
+          label: tlabel,
+          sub: "Switch observatory color theme",
+          run: () => onSwitchTheme(tid),
+        });
+      }
+    }
+    return acts;
+  }, [onTriggerScan, onSwitchTheme]);
+
   const filtered = useMemo(() => {
-    const all = [...STATIC_PAGES, ...dynamicItems];
+    const all = [...STATIC_PAGES, ...actionItems, ...dynamicItems];
     const q = query.trim().toLowerCase();
     if (!q) return all.slice(0, 14);
     return all
       .filter((item) => item.label.toLowerCase().includes(q) || item.sub.toLowerCase().includes(q))
       .slice(0, 16);
-  }, [dynamicItems, query]);
+  }, [actionItems, dynamicItems, query]);
 
   const iconFor = (kind: PaletteItem["kind"]) => {
     if (kind === "session") return <Terminal className="w-4 h-4 text-[var(--ink-muted)]" />;
     if (kind === "project") return <FolderGit2 className="w-4 h-4 text-[var(--ink-muted)]" />;
     if (kind === "agent") return <Bot className="w-4 h-4 text-[var(--ink-muted)]" />;
     if (kind === "model") return <Cpu className="w-4 h-4 text-[var(--ink-muted)]" />;
+    if (kind === "action") return <Palette className="w-4 h-4 text-[var(--accent)]" />;
     return <Layers className="w-4 h-4 text-[var(--ink-muted)]" />;
+  };
+
+  const executeItem = (item: PaletteItem) => {
+    if (item.run) item.run();
+    else if (item.href) router.push(linkWithFilters(item.href));
+    onClose();
   };
 
   return (
@@ -146,8 +188,7 @@ export function CommandPalette({
                 onKeyDown={(e) => {
                   if (e.key === "Escape") onClose();
                   if (e.key === "Enter" && filtered[0]) {
-                    router.push(linkWithFilters(filtered[0].href));
-                    onClose();
+                    executeItem(filtered[0]);
                   }
                 }}
                 placeholder="Jump to view, session ID, project, or model..."
@@ -167,10 +208,7 @@ export function CommandPalette({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => {
-                      router.push(linkWithFilters(item.href));
-                      onClose();
-                    }}
+                    onClick={() => executeItem(item)}
                     className="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-[var(--surface-inset)] transition-colors cursor-pointer"
                   >
                     <div className="flex items-center gap-3 min-w-0">

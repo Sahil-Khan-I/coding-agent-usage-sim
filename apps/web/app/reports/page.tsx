@@ -33,7 +33,7 @@ export default function ReportsPage() {
 
   // Editorial Report State
   const [template, setTemplate] = useState("personal_usage");
-  const [period, setPeriod] = useState("30d");
+  const [period, setPeriod] = useState("lifetime");
   const [paperSize, setPaperSize] = useState<"letter" | "A4">("letter");
   const [compact, setCompact] = useState(false);
   const [hideSensitive, setHideSensitive] = useState(true);

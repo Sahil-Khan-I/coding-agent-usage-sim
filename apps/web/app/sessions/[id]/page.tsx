@@ -58,6 +58,30 @@ interface TimelineResponse {
   };
   childSessions: Array<{ session_id: string }>;
   costSpikeEventId: string | null;
+  modelBreakdown?: Array<{
+    model: string | null;
+    provider: string | null;
+    requests: number;
+    pricedRequests: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    estimatedUsd: number | null;
+  }>;
+  modelSwitches?: Array<{ eventId: string; timestamp: string; fromModel: string; toModel: string }>;
+  topRequests?: Array<{
+    id: string;
+    timestamp: string;
+    model: string | null;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    cacheReadTokens: number | null;
+    estimatedUsd: number | null;
+    totalTokens: number;
+  }>;
+  toolCategories?: Array<{ category: string; count: number }>;
+  pricingCoverage?: { totalRequests: number; pricedRequests: number; coverageShare: number | null };
   events: TimelineEvent[];
 }
 
@@ -222,6 +246,98 @@ export default function SessionInspectorPage() {
         </div>
         <EChart option={curveOption} height={190} />
       </section>
+
+      {/* Per-Model Attribution, Switches, Tool Categories & Largest Requests */}
+      {(data.modelBreakdown?.length || data.topRequests?.length || data.toolCategories?.length) && (
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 mb-5">
+          <div className="lg:col-span-6 panel-surface p-4 overflow-x-auto">
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Model Attribution &amp; Switches
+              </h2>
+              {data.pricingCoverage && data.pricingCoverage.totalRequests > 0 && (
+                <span className="text-[11px] font-mono-tech text-[var(--ink-faint)]">
+                  {data.pricingCoverage.pricedRequests}/{data.pricingCoverage.totalRequests} priced
+                </span>
+              )}
+            </div>
+            {data.modelBreakdown && data.modelBreakdown.length > 0 ? (
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-left text-[var(--ink-faint)] border-b border-[var(--border)]">
+                    <th className="pb-1.5 font-medium">Model</th>
+                    <th className="pb-1.5 font-medium text-right">Reqs</th>
+                    <th className="pb-1.5 font-medium text-right">Input</th>
+                    <th className="pb-1.5 font-medium text-right">Cache</th>
+                    <th className="pb-1.5 font-medium text-right">Output</th>
+                    <th className="pb-1.5 font-medium text-right">API-Equiv</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.modelBreakdown.map((mb, i) => (
+                    <tr key={`${mb.model || "unknown"}-${i}`} className="border-b border-[var(--border)] last:border-0">
+                      <td className="py-1.5 font-mono-tech">{mb.model || "unknown"}</td>
+                      <td className="py-1.5 text-right num-tabular">{mb.requests}</td>
+                      <td className="py-1.5 text-right num-tabular">{formatTokens(mb.inputTokens)}</td>
+                      <td className="py-1.5 text-right num-tabular">{formatTokens(mb.cacheReadTokens)}</td>
+                      <td className="py-1.5 text-right num-tabular">{formatTokens(mb.outputTokens)}</td>
+                      <td className="py-1.5 text-right num-tabular font-semibold">{formatUsd(mb.estimatedUsd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="text-xs text-[var(--ink-muted)]">No model request breakdown recorded.</div>
+            )}
+            {data.modelSwitches && data.modelSwitches.length > 0 && (
+              <div className="mt-3 pt-2.5 border-t border-[var(--border)] flex flex-wrap gap-1.5">
+                {data.modelSwitches.map((sw) => (
+                  <button
+                    key={sw.eventId}
+                    type="button"
+                    onClick={() => setSelectedId(sw.eventId)}
+                    className="pastel-pill pill-lavender text-[11px] cursor-pointer"
+                  >
+                    {sw.fromModel} → {sw.toModel} ({sw.timestamp.slice(11, 19)})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-6 panel-surface p-4">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)] mb-2">
+              Largest Requests &amp; Tool Categories
+            </h2>
+            {data.topRequests && data.topRequests.length > 0 && (
+              <div className="space-y-1.5 mb-3">
+                {data.topRequests.map((tr) => (
+                  <button
+                    key={tr.id}
+                    type="button"
+                    onClick={() => setSelectedId(tr.id)}
+                    className="w-full flex items-center justify-between text-xs px-2.5 py-1.5 rounded bg-[var(--surface-inset)] hover:border-[var(--border-strong)] border border-transparent cursor-pointer"
+                  >
+                    <span className="font-mono-tech truncate">{tr.model || "unknown"} · {tr.timestamp.slice(11, 19)}</span>
+                    <span className="font-mono-tech shrink-0">
+                      {formatTokens(tr.totalTokens)} tok · <strong>{formatUsd(tr.estimatedUsd)}</strong>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {data.toolCategories && data.toolCategories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--border)]">
+                {data.toolCategories.map((tc) => (
+                  <span key={tc.category} className="pastel-pill pill-sky text-[11px]">
+                    {tc.category}: {tc.count}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Profiler Timeline + Side Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

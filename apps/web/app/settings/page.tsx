@@ -20,13 +20,22 @@ export default function SettingsPage() {
   const [dirError, setDirError] = useState<string | null>(null);
   const [brandName, setBrandName] = useState("AgentScope");
   const [optInContent, setOptInContent] = useState(false);
+  const [apiBudget, setApiBudget] = useState("");
+  const [actualBudget, setActualBudget] = useState("");
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const res = await apiGet<SettingsResponse>("/api/settings");
+    const [res, bud] = await Promise.all([
+      apiGet<SettingsResponse>("/api/settings"),
+      apiGet<{ monthlyApiEquivLimitUsd: number | null; monthlyActualSpendLimitUsd: number | null }>("/api/settings/budgets").catch(() => null),
+    ]);
     setData(res);
     setBrandName(res.branding?.appName || "AgentScope");
     setOptInContent(res.optInContentInspection);
+    if (bud) {
+      setApiBudget(bud.monthlyApiEquivLimitUsd != null ? String(bud.monthlyApiEquivLimitUsd) : "");
+      setActualBudget(bud.monthlyActualSpendLimitUsd != null ? String(bud.monthlyActualSpendLimitUsd) : "");
+    }
   }, []);
 
   useEffect(() => {
@@ -56,10 +65,17 @@ export default function SettingsPage() {
   };
 
   const saveBranding = async () => {
-    await apiPut("/api/settings/branding", {
-      appName: brandName.trim() || "AgentScope",
-      optInContentInspection: optInContent,
-    });
+    await Promise.all([
+      apiPut("/api/settings/branding", {
+        appName: brandName.trim() || "AgentScope",
+        optInContentInspection: optInContent,
+      }),
+      apiPut("/api/settings/budgets", {
+        monthlyApiEquivLimitUsd: apiBudget.trim() ? Number(apiBudget) : null,
+        monthlyActualSpendLimitUsd: actualBudget.trim() ? Number(actualBudget) : null,
+        alertsEnabled: true,
+      }),
+    ]);
     setSavedMsg("Saved configuration.");
     setTimeout(() => setSavedMsg(null), 2500);
     load();
@@ -160,6 +176,33 @@ export default function SettingsPage() {
                 </div>
               </div>
             </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
+              <label className="block text-xs">
+                <span className="text-[var(--ink-muted)] block mb-1">Monthly API-Equiv Threshold (USD)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={apiBudget}
+                  onChange={(e) => setApiBudget(e.target.value)}
+                  placeholder="e.g. 150"
+                  className="w-full px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm font-mono-tech"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-[var(--ink-muted)] block mb-1">Monthly Actual Spend Threshold (USD)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={actualBudget}
+                  onChange={(e) => setActualBudget(e.target.value)}
+                  placeholder="e.g. 60"
+                  className="w-full px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm font-mono-tech"
+                />
+              </label>
+            </div>
 
             <div className="mt-3 flex items-center gap-3">
               <button type="button" onClick={saveBranding} className="btn-tactile btn-tactile-primary text-xs">

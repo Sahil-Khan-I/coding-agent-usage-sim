@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
-import { ArrowRight, ChevronDown, ChevronUp, Sparkles, ShieldCheck, Layers } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, Sparkles, ShieldCheck } from "lucide-react";
 import { formatDurationMs, formatPct, formatTokens, formatUsd } from "@agentscope/analytics";
 import { apiGet, apiPost, buildFilterQueryString } from "@/lib/api";
 import { useGlobalFilters } from "@/hooks/useGlobalFilters";
@@ -11,6 +11,7 @@ import { ShellFrame } from "@/components/ShellFrame";
 import { EChart } from "@/components/EChart";
 import { ActivityCalendar, type CalendarDay } from "@/components/ActivityCalendar";
 import { CostMicroscope, type CostMicroscopeData } from "@/components/CostMicroscope";
+import { WeeklyActivityHeatmap, type DayHourHeatmapCell } from "@/components/WeeklyActivityHeatmap";
 
 interface OverviewResponse {
   totals: {
@@ -49,7 +50,6 @@ interface OverviewResponse {
     summaryOnlyTokens: number;
     estimatedUsd: number;
   }>;
-  hourly: Array<{ hour: number; requests: number; tokens: number; estimatedUsd: number }>;
   agents: Array<{
     agentId: string;
     sessions: number;
@@ -87,7 +87,19 @@ interface OverviewResponse {
   }>;
   toolCategories: Array<{ category: string; count: number }>;
   pricingCoverage: { totalTokenizedRequests: number; pricedRequests: number; coverageShare: number | null };
+  previousPeriod?: { dateFrom: string; dateTo: string; modelRequests: number; totalTokens: number | null; estimatedUsd: number | null } | null;
   hasSimulatedData: boolean;
+}
+
+interface BudgetStatus {
+  monthStart: string;
+  monthlyApiEquivLimitUsd: number | null;
+  monthlyActualSpendLimitUsd: number | null;
+  alertsEnabled: boolean;
+  currentMonthApiEquivUsd: number;
+  currentMonthActualSpendUsd: number;
+  apiEquivUtilization: number | null;
+  actualSpendUtilization: number | null;
 }
 
 interface InsightItem {
@@ -148,8 +160,10 @@ export function OverviewView() {
   const { filters, setFilters, linkWithFilters } = useGlobalFilters();
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [calDays, setCalDays] = useState<CalendarDay[]>([]);
+  const [dayHourHeatmap, setDayHourHeatmap] = useState<DayHourHeatmapCell[]>([]);
   const [microscope, setMicroscope] = useState<CostMicroscopeData | null>(null);
   const [subMonthlyUsd, setSubMonthlyUsd] = useState<number>(0);
+  const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [insights, setInsights] = useState<InsightItem[]>([]);
   const [expandedInsight, setExpandedInsight] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -178,8 +192,14 @@ export function OverviewView() {
     apiGet<{ insights: InsightItem[] }>(`/api/insights${filters.includeSimulated ? "?includeSimulated=true" : ""}`)
       .then((ins) => setInsights(ins.insights))
       .catch(() => {});
-    apiGet<{ days: CalendarDay[] }>(`/api/activity/calendar${qs}`)
-      .then((c) => setCalDays(c.days))
+    apiGet<BudgetStatus>("/api/settings/budgets")
+      .then(setBudget)
+      .catch(() => {});
+    apiGet<{ days: CalendarDay[]; dayHourHeatmap: DayHourHeatmapCell[] }>(`/api/activity/calendar${qs}`)
+      .then((c) => {
+        setCalDays(c.days);
+        setDayHourHeatmap(c.dayHourHeatmap || []);
+      })
       .catch(() => {});
   }, [filters]);
 
@@ -286,25 +306,6 @@ export function OverviewView() {
     };
   }, [chartMode, data, resolution, subMonthlyUsd]);
 
-  const hourlyOption = useMemo<EChartsOption>(() => {
-    const map = new Map((data?.hourly || []).map((h) => [h.hour, h]));
-    const hours = Array.from({ length: 24 }, (_, i) => i);
-    return {
-      tooltip: { trigger: "axis" },
-      grid: { left: 36, right: 10, top: 14, bottom: 22 },
-      xAxis: { type: "category", data: hours.map((h) => `${String(h).padStart(2, "0")}`), axisLabel: { color: "var(--chart-label)", fontSize: 10 } },
-      yAxis: { type: "value", splitLine: { lineStyle: { color: "var(--chart-grid)", type: "dashed" } }, axisLabel: { color: "var(--chart-label)", fontSize: 10 } },
-      series: [
-        {
-          name: "Requests",
-          type: "bar",
-          data: hours.map((h) => map.get(h)?.requests || 0),
-          itemStyle: { color: "#79a8d8", borderRadius: [2, 2, 0, 0] },
-        },
-      ],
-    };
-  }, [data]);
-
   const handleLoadDemo = async () => {
     await apiPost("/api/demo/seed");
     setFilters({ includeSimulated: true, preset: "30d" });
@@ -313,8 +314,14 @@ export function OverviewView() {
 
   const t = data?.totals;
   const cov = data?.pricingCoverage;
+  const prev = data?.previousPeriod;
   const topAgent = data?.agents?.[0];
   const topModel = data?.models?.[0];
+  const topProject = data?.topProjects?.[0];
+  const apiDeltaPct =
+    t?.estimatedUsd != null && prev?.estimatedUsd != null && prev.estimatedUsd > 0
+      ? ((t.estimatedUsd - prev.estimatedUsd) / prev.estimatedUsd) * 100
+      : null;
 
   const breakdownRows = useMemo(() => {
     if (!data) return [];
@@ -405,10 +412,33 @@ export function OverviewView() {
         </h1>
 
         <p className="mt-1.5 text-sm text-[var(--ink-muted)] max-w-3xl">
-          {topAgent ? `Primary volume from ${topAgent.agentId}` : ""}
-          {topModel ? ` (${topModel.model})` : ""}. Estimated API-equivalent values are kept strictly separate from
-          actual billed invoices ({formatUsd(t?.actualUsd)}) and subscription spend.
+          {topAgent ? `Top agent: ${topAgent.agentId}` : ""}
+          {topModel ? ` · Top model: ${topModel.model}` : ""}
+          {topProject ? ` · Top project: ${topProject.name}` : ""}. Estimated API-equivalent values remain strictly
+          separate from actual billed invoices ({formatUsd(t?.actualUsd)}) and subscriptions.
         </p>
+        {apiDeltaPct !== null && prev && (
+          <div className="mt-2 inline-flex items-center gap-2 text-xs px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)]">
+            <span className="text-[var(--ink-muted)]">vs previous window ({prev.dateFrom} → {prev.dateTo}):</span>
+            <span className={`font-mono-tech font-semibold ${apiDeltaPct > 0 ? "text-[var(--peach-ink)]" : "text-[var(--sage-ink)]"}`}>
+              {apiDeltaPct >= 0 ? "+" : ""}{apiDeltaPct.toFixed(1)}% ({formatUsd(prev.estimatedUsd)})
+            </span>
+          </div>
+        )}
+        {budget && budget.alertsEnabled && (budget.monthlyApiEquivLimitUsd || budget.monthlyActualSpendLimitUsd) && (
+          <div className="mt-2 flex flex-wrap gap-3 text-xs">
+            {budget.monthlyApiEquivLimitUsd && (
+              <Link href="/settings" className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]">
+                Monthly API-equiv budget: <strong className="font-mono-tech">{formatUsd(budget.currentMonthApiEquivUsd)}</strong> / {formatUsd(budget.monthlyApiEquivLimitUsd)} ({((budget.apiEquivUtilization || 0) * 100).toFixed(0)}%)
+              </Link>
+            )}
+            {budget.monthlyActualSpendLimitUsd && (
+              <Link href="/settings" className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]">
+                Monthly actual spend budget: <strong className="font-mono-tech">{formatUsd(budget.currentMonthActualSpendUsd)}</strong> / {formatUsd(budget.monthlyActualSpendLimitUsd)} ({((budget.actualSpendUtilization || 0) * 100).toFixed(0)}%)
+              </Link>
+            )}
+          </div>
+        )}
         {t && t.sessionsWithoutTokenBreakdown > 0 && (
           <p className="mt-2 text-xs text-[var(--ink-muted)] max-w-3xl">
             {t.sessionsWithoutTokenBreakdown.toLocaleString()} of {t.sessions.toLocaleString()} sessions have no input/output token breakdown.
@@ -687,19 +717,9 @@ export function OverviewView() {
               </div>
             </section>
 
-            <section className="lg:col-span-6 panel-surface p-5">
-              <div className="flex items-center justify-between mb-2">
-                <div>
-                  <h2 className="text-base font-semibold">Hour-of-Day Activity</h2>
-                  <p className="text-xs text-[var(--ink-muted)]">Model requests by local hour (00–23)</p>
-                </div>
-                <Link href={linkWithFilters("/reports")} className="btn-tactile text-xs">
-                  <Layers className="w-3.5 h-3.5" />
-                  Export Report
-                </Link>
-              </div>
-              <EChart option={hourlyOption} height={190} />
-            </section>
+            <div className="lg:col-span-6">
+              <WeeklyActivityHeatmap data={dayHourHeatmap} />
+            </div>
           </div>
 
           <div className="mb-6">

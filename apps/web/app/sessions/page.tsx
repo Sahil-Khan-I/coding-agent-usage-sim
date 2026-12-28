@@ -31,7 +31,20 @@ export default function SessionsPage() {
   const [page, setPage] = useState(0);
   const [total, setTotal] = useState(0);
   const [items, setItems] = useState<SessionSummary[]>([]);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
   const limit = 25;
+
+  const toggleCompare = (sid: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(sid)) return prev.filter((id) => id !== sid);
+      if (prev.length >= 2) return [prev[1], sid];
+      return [...prev, sid];
+    });
+  };
+
+  const comparedSessions = compareIds
+    .map((id) => items.find((s) => s.sessionId === id))
+    .filter((s): s is SessionSummary => Boolean(s));
 
   const load = useCallback(async () => {
     const baseQs = buildFilterQueryString(filters);
@@ -71,11 +84,45 @@ export default function SessionsPage() {
         </div>
       </div>
 
+      {comparedSessions.length === 2 && (
+        <section className="panel-surface p-4 mb-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold">Side-by-Side Session Comparison</h2>
+            <button type="button" onClick={() => setCompareIds([])} className="btn-tactile text-xs px-2 py-1">
+              Clear Comparison
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            {comparedSessions.map((cs) => {
+              const tok =
+                cs.inputTokens !== null || cs.outputTokens !== null
+                  ? (cs.inputTokens || 0) + (cs.outputTokens || 0) + (cs.cacheReadTokens || 0)
+                  : null;
+              return (
+                <div key={cs.sessionId} className="p-3 rounded-lg bg-[var(--surface-inset)] border border-[var(--border)] space-y-1.5">
+                  <div className="font-mono-tech font-semibold text-[var(--accent)] truncate">{cs.sessionId}</div>
+                  <div className="text-[var(--ink-muted)]">{cs.agentId} · {cs.projectName || "Unassigned"} · {cs.primaryModel || "Unavailable"}</div>
+                  <div className="grid grid-cols-3 gap-2 pt-1 font-mono-tech">
+                    <div><span className="text-[var(--ink-faint)] block">Duration</span>{formatDurationMs(cs.durationMs)}</div>
+                    <div><span className="text-[var(--ink-faint)] block">Reqs / Tools</span>{cs.modelRequests} / {cs.toolCalls}</div>
+                    <div><span className="text-[var(--ink-faint)] block">Tokens</span>{formatTokens(tok)}</div>
+                    <div><span className="text-[var(--ink-faint)] block">Input</span>{formatTokens(cs.inputTokens)}</div>
+                    <div><span className="text-[var(--ink-faint)] block">Cache Read</span>{formatTokens(cs.cacheReadTokens)}</div>
+                    <div><span className="text-[var(--ink-faint)] block">API-Equiv</span>{formatUsd(cs.estimatedUsd)}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <section className="panel-surface overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs text-[var(--ink-faint)] border-b border-[var(--border)] bg-[var(--surface-raised)]">
+                <th className="py-2.5 px-3 font-medium w-8" title="Select 2 sessions to compare">Cmp</th>
                 <th className="py-2.5 px-4 font-medium">Session</th>
                 <th className="py-2.5 px-3 font-medium">Agent</th>
                 <th className="py-2.5 px-3 font-medium">Project</th>
@@ -89,7 +136,7 @@ export default function SessionsPage() {
             <tbody>
               {items.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-sm text-[var(--ink-muted)]">
+                  <td colSpan={9} className="py-10 text-center text-sm text-[var(--ink-muted)]">
                     No sessions match the active filters.
                   </td>
                 </tr>
@@ -101,6 +148,15 @@ export default function SessionsPage() {
                       : null;
                   return (
                     <tr key={s.sessionId} className="border-b border-[var(--border)] last:border-0 hover:bg-[var(--surface-inset)]/60">
+                      <td className="py-2.5 px-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`Compare ${s.sessionId}`}
+                          checked={compareIds.includes(s.sessionId)}
+                          onChange={() => toggleCompare(s.sessionId)}
+                          className="accent-[var(--accent)] cursor-pointer"
+                        />
+                      </td>
                       <td className="py-2.5 px-4">
                         <Link
                           href={linkWithFilters(`/sessions/${encodeURIComponent(s.sessionId)}`)}

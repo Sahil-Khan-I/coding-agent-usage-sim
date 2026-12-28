@@ -217,8 +217,8 @@ export default function SimulatorPage() {
           </label>
         </section>
 
-        <section className="lg:col-span-7 panel-surface p-5">
-          <div className="grid grid-cols-3 gap-3 mb-4 pb-4 border-b border-[var(--border)]">
+        <section className="lg:col-span-7 panel-surface p-5 min-w-0">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4 pb-4 border-b border-[var(--border)]">
             <div>
               <div className="text-xs text-[var(--ink-muted)]">Observed Baseline</div>
               <div className="text-2xl font-semibold num-tabular">

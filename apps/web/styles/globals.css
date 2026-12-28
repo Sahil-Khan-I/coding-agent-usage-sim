@@ -47,46 +47,46 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --chart-label: #a6ada2;
-  --chart-grid: #2e342b;
-  --chart-comparison: #788074;
-  --canvas: #161814;
-  --surface: #1e211c;
-  --surface-raised: #252922;
-  --surface-inset: #121410;
-  --ink: #eef0ea;
-  --ink-muted: #a6ada2;
-  --ink-faint: #788074;
-  --border: #2e342b;
-  --border-strong: #424a3e;
+  --chart-label: #b4b6ad;
+  --chart-grid: #272b25;
+  --chart-comparison: #7c8075;
+  --canvas: #111311;
+  --surface: #181b17;
+  --surface-raised: #20241f;
+  --surface-inset: #0d0f0d;
+  --ink: #f3f1e8;
+  --ink-muted: #b4b6ad;
+  --ink-faint: #7c8075;
+  --border: #272b25;
+  --border-strong: #394036;
 
-  --sage: #213424;
-  --sage-ink: #c5e6ba;
-  --mint: #1d3c2b;
-  --mint-ink: #bce8cf;
-  --peach: #45291c;
-  --peach-ink: #f4d0ba;
-  --lavender: #312748;
-  --lavender-ink: #e2d8f6;
-  --sky: #1d3348;
-  --sky-ink: #c9e0f5;
-  --butter: #3d3316;
-  --butter-ink: #f4e6ae;
+  --sage: #1e2d18;
+  --sage-ink: #d9f99d;
+  --mint: #182b1d;
+  --mint-ink: #bef264;
+  --peach: #3b2714;
+  --peach-ink: #fcd34d;
+  --lavender: #29233d;
+  --lavender-ink: #ddd6fe;
+  --sky: #172b3a;
+  --sky-ink: #bae6fd;
+  --butter: #352912;
+  --butter-ink: #fde68a;
 
-  --accent: #72cc93;
-  --accent-hover: #86d6a3;
-  --accent-soft: #1d3c2b;
-  --accent-ink: #0f1a12;
-  --danger: #ef7f72;
-  --danger-bg: #3b1d19;
+  --accent: #a3e635;
+  --accent-hover: #bef264;
+  --accent-soft: #1e2d18;
+  --accent-ink: #0f140c;
+  --danger: #f87171;
+  --danger-bg: #3b1818;
 
-  --shadow-tactile: 0 1px 0 rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.28);
-  --shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.32);
-  --cal-0: #262b24;
-  --cal-1: #1f3b26;
-  --cal-2: #2b5936;
-  --cal-3: #428f5a;
-  --cal-4: #72cc93;
+  --shadow-tactile: 0 1px 0 rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.34);
+  --shadow-popover: 0 20px 50px rgba(0, 0, 0, 0.6), 0 2px 10px rgba(0, 0, 0, 0.35);
+  --cal-0: #1d211c;
+  --cal-1: #233818;
+  --cal-2: #3b6322;
+  --cal-3: #65a30d;
+  --cal-4: #a3e635;
 }
 
 [data-theme="nord"] {

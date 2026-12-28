@@ -4,9 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  Activity,
   BookOpen,
   Bot,
+  ChevronDown,
+  ChevronRight,
   Coins,
   Cpu,
   Database,
@@ -45,7 +46,7 @@ interface NavItem {
   icon: typeof LayoutDashboard;
 }
 
-const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
+const NAV_GROUPS: Array<{ title: string; collapsible?: boolean; items: NavItem[] }> = [
   {
     title: "Observe",
     items: [
@@ -58,22 +59,23 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     ],
   },
   {
-    title: "Understand",
+    title: "Analyze",
     items: [
-      { href: "/context", label: "Context", icon: Layers },
       { href: "/costs", label: "Costs & Subs", icon: Coins },
+      { href: "/reports", label: "Reports", icon: Share2 },
+      { href: "/wrapped", label: "AI Wrapped", icon: Sparkles },
+    ],
+  },
+  {
+    title: "Advanced",
+    collapsible: true,
+    items: [
       { href: "/explorer", label: "Cost Explorer", icon: ListTree },
+      { href: "/context", label: "Context", icon: Layers },
       { href: "/simulator", label: "Simulator", icon: SlidersHorizontal },
       { href: "/local", label: "Local vs Cloud", icon: HardDrive },
       { href: "/research", label: "Research", icon: FlaskConical },
       { href: "/notebooks", label: "Notebooks", icon: BookOpen },
-    ],
-  },
-  {
-    title: "Manage",
-    items: [
-      { href: "/reports", label: "Reports Studio", icon: Share2 },
-      { href: "/wrapped", label: "AI Wrapped", icon: Sparkles },
       { href: "/data-sources", label: "Data Sources", icon: Database },
       { href: "/data-quality", label: "Data Quality", icon: ShieldCheck },
       { href: "/settings", label: "Settings", icon: Settings },
@@ -92,11 +94,10 @@ const DATE_PRESETS: Array<{ value: GlobalFilterParams["preset"]; label: string }
 ];
 
 const THEME_OPTIONS = [
-  { id: "current", label: "Current · Sage" },
-  { id: "dark", label: "Midnight" },
+  { id: "dark", label: "Dark · Graphite Lime" },
+  { id: "current", label: "Light · Ivory Sage" },
   { id: "nord", label: "Nord" },
   { id: "dracula", label: "Dracula" },
-  { id: "pastel-bubbles", label: "Pastel Bubbles" },
 ] as const;
 
 type ThemeId = (typeof THEME_OPTIONS)[number]["id"];
@@ -141,8 +142,9 @@ export function ObservatoryShell({
 }) {
   const pathname = usePathname();
   const { filters, setFilters, linkWithFilters } = useGlobalFilters();
-  const [theme, setTheme] = useState<ThemeId>("current");
+  const [theme, setTheme] = useState<ThemeId>("dark");
   const [collapsed, setCollapsed] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [brandName, setBrandName] = useState("AgentScope");
@@ -161,14 +163,19 @@ export function ObservatoryShell({
       ? savedTheme
       : savedTheme === "light"
         ? "current"
-        : window.matchMedia?.("(prefers-color-scheme: dark)").matches
-          ? "dark"
-          : "current";
+        : "dark";
     setTheme(initialTheme);
     document.documentElement.setAttribute("data-theme", initialTheme);
     const savedCol = typeof window !== "undefined" ? localStorage.getItem("agentscope-sidebar-collapsed") : null;
     if (savedCol === "1") setCollapsed(true);
   }, []);
+
+  useEffect(() => {
+    const advItems = NAV_GROUPS.find((g) => g.collapsible)?.items || [];
+    if (advItems.some((item) => pathname.startsWith(item.href))) {
+      setAdvancedOpen(true);
+    }
+  }, [pathname]);
 
   const applyTheme = (next: ThemeId) => {
     setTheme(next);
@@ -279,47 +286,69 @@ export function ObservatoryShell({
 
   const renderNav = (compact: boolean, onClickItem?: () => void) => (
     <nav className="flex-1 overflow-y-auto space-y-4 pr-0.5" aria-label="Primary navigation">
-      {NAV_GROUPS.map((group) => (
-        <div key={group.title}>
-          {!compact && (
-            <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-faint)]">
-              {group.title}
-            </div>
-          )}
-          <div className="space-y-0.5">
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
-              return (
-                <Link
-                  key={item.href}
-                  href={linkWithFilters(item.href)}
-                  onClick={onClickItem}
-                  title={compact ? item.label : undefined}
-                  aria-current={active ? "page" : undefined}
-                  className={`flex items-center ${compact ? "justify-center px-2" : "gap-2.5 px-2.5"} py-1.5 rounded-[7px] text-[13px] transition-colors ${
-                    active
-                      ? "bg-[var(--sage)] text-[var(--sage-ink)] font-semibold"
-                      : "text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-inset)]"
-                  }`}
+      {NAV_GROUPS.map((group) => {
+        const isCollapsedGroup = Boolean(group.collapsible && !advancedOpen && !compact);
+        return (
+          <div key={group.title}>
+            {!compact && (
+              group.collapsible ? (
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  className="w-full flex items-center justify-between px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-faint)] hover:text-[var(--ink-muted)] cursor-pointer"
                 >
-                  <Icon className="w-[15px] h-[15px] shrink-0" />
-                  {!compact && <span className="truncate">{item.label}</span>}
-                </Link>
-              );
-            })}
+                  <span>{group.title}</span>
+                  {advancedOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                </button>
+              ) : (
+                <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-[var(--ink-faint)]">
+                  {group.title}
+                </div>
+              )
+            )}
+            {!isCollapsedGroup && (
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                  return (
+                    <Link
+                      key={item.href}
+                      href={linkWithFilters(item.href)}
+                      onClick={onClickItem}
+                      title={compact ? item.label : undefined}
+                      aria-current={active ? "page" : undefined}
+                      className={`flex items-center ${compact ? "justify-center px-2" : "gap-2.5 px-2.5"} py-1.5 rounded-[7px] text-[13px] transition-colors ${
+                        active
+                          ? "bg-[var(--sage)] text-[var(--sage-ink)] font-semibold"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-inset)]"
+                      }`}
+                    >
+                      <Icon className="w-[15px] h-[15px] shrink-0" />
+                      {!compact && <span className="truncate">{item.label}</span>}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
-      ))}
+        );
+      })}
     </nav>
   );
 
+  const brandMark = (
+    <svg viewBox="0 0 64 64" fill="none" className="w-7 h-7 shrink-0" aria-hidden="true">
+      <rect width="64" height="64" rx="16" fill="#111311" />
+      <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" stroke="#2a2f28" strokeWidth="2" />
+      <circle cx="32" cy="32" r="19" stroke="#a3e635" strokeWidth="3" strokeDasharray="86 24" strokeLinecap="round" />
+      <circle cx="32" cy="32" r="11" stroke="#f59e0b" strokeWidth="2.5" opacity="0.92" />
+      <circle cx="32" cy="32" r="3.5" fill="#a3e635" />
+    </svg>
+  );
+
   return (
-    <div
-      className={`min-h-screen flex flex-col lg:flex-row bg-[var(--canvas)] text-[var(--ink)] ${
-        theme === "pastel-bubbles" ? "theme-bubbly" : ""
-      }`}
-    >
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[var(--canvas)] text-[var(--ink)]">
       {/* Collapsible Native Desktop Sidebar */}
       <aside
         className={`hidden lg:flex lg:flex-col shrink-0 border-r border-[var(--border)] bg-[var(--surface)] ${
@@ -328,9 +357,7 @@ export function ObservatoryShell({
       >
         <div className={`flex items-center ${collapsed ? "justify-center" : "justify-between px-1.5"} mb-3.5`}>
           <Link href={linkWithFilters("/")} className="flex items-center gap-2 min-w-0">
-            <span className="w-7 h-7 rounded-[7px] flex items-center justify-center bg-[var(--mint)] text-[var(--mint-ink)] border border-[var(--border-strong)] shrink-0">
-              <Activity className="w-4 h-4" />
-            </span>
+            {brandMark}
             {!collapsed && (
               <div className="min-w-0">
                 <div className="text-[13px] font-semibold tracking-tight leading-none truncate">{brandName}</div>
@@ -559,7 +586,7 @@ export function ObservatoryShell({
           <div className="relative z-10 w-68 max-w-[82vw] bg-[var(--surface)] border-r border-[var(--border)] p-4 flex flex-col h-full">
             <div className="flex items-center justify-between mb-4">
               <span className="font-semibold flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[var(--accent)]" />
+                {brandMark}
                 {brandName}
               </span>
               <button
@@ -576,7 +603,15 @@ export function ObservatoryShell({
         </div>
       )}
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} linkWithFilters={linkWithFilters} />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        linkWithFilters={linkWithFilters}
+        onTriggerScan={() => triggerScan("incremental")}
+        onSwitchTheme={(next) => {
+          if (isThemeId(next)) applyTheme(next);
+        }}
+      />
     </div>
   );
 }

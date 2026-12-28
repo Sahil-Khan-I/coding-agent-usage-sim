@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { X } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { formatDurationMs, formatTokens, formatUsd } from "@agentscope/analytics";
 import { apiGet } from "@/lib/api";
 
@@ -50,6 +50,7 @@ const METRIC_LABELS: Record<CalMetric, string> = {
   durationMs: "Span",
 };
 
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const INTENSITY_STYLES = [
   "var(--cal-0)",
   "var(--cal-1)",
@@ -67,6 +68,7 @@ export function ActivityCalendar({
 }) {
   const [metric, setMetric] = useState<CalMetric>("events");
   const [range, setRange] = useState<"annual" | "monthly" | "weekly">("annual");
+  const [weekOffset, setWeekOffset] = useState(0);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [drilldown, setDrilldown] = useState<DayDrilldown | null>(null);
   const [loadingDay, setLoadingDay] = useState(false);
@@ -75,7 +77,9 @@ export function ActivityCalendar({
     const map = new Map(days.map((d) => [d.day, d]));
     const count = range === "weekly" ? 7 : range === "monthly" ? 35 : 365;
     const today = new Date();
-    const firstDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() - count + 1);
+    const firstDate = range === "weekly"
+      ? new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7) + weekOffset * 7)
+      : new Date(today.getFullYear(), today.getMonth(), today.getDate() - count + 1);
     const firstWeekday = range === "weekly" ? 0 : (firstDate.getDay() + 6) % 7;
     const cells: Array<{ key: string; day?: string; data?: CalendarDay }> = [];
     for (let i = 0; i < firstWeekday; i++) {
@@ -87,7 +91,7 @@ export function ActivityCalendar({
       cells.push({ key: iso, day: iso, data: map.get(iso) });
     }
     return cells;
-  }, [days, range]);
+  }, [days, range, weekOffset]);
 
   const maxVal = useMemo(() => {
     let m = 0;
@@ -111,9 +115,9 @@ export function ActivityCalendar({
 
   const levelFor = (val: number) => {
     if (val <= 0 || maxVal <= 0) return 0;
-    const ratio = val / maxVal;
-    if (ratio < 0.2) return 1;
-    if (ratio < 0.45) return 2;
+    const ratio = Math.log1p(val) / Math.log1p(maxVal);
+    if (ratio < 0.25) return 1;
+    if (ratio < 0.5) return 2;
     if (ratio < 0.75) return 3;
     return 4;
   };
@@ -124,13 +128,15 @@ export function ActivityCalendar({
     if (metric === "durationMs") return formatDurationMs(v);
     return v.toLocaleString();
   };
+  const activeDays = visibleGrid.filter((cell) => cell.data && cell.data.events > 0).length;
+  const weeklyTotal = visibleGrid.reduce((sum, cell) => sum + (cell.data?.[metric] || 0), 0);
 
   return (
     <div className="panel-surface p-5">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
           <h2 className="text-base font-semibold">Activity Calendar</h2>
-          <p className="text-xs text-[var(--ink-muted)]">Activity includes all recorded events; token totals are only available for some sources. Click a day for details.</p>
+          <p className="text-xs text-[var(--ink-muted)]">Daily colors are log-scaled so lighter activity stays visible. Tokens are only available for some sources; click a day for details.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-inset)] text-[11px]">
@@ -160,13 +166,44 @@ export function ActivityCalendar({
         </div>
       </div>
 
+      {range === "weekly" && (
+        <div className="flex items-center justify-between gap-2 mb-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setWeekOffset((offset) => offset - 1)}
+            aria-label="Previous week"
+            className="btn-tactile px-2 py-1"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            Previous
+          </button>
+          <span className="text-[var(--ink-muted)]">
+            {visibleGrid[0]?.day} – {visibleGrid[visibleGrid.length - 1]?.day}
+          </span>
+          <button
+            type="button"
+            onClick={() => setWeekOffset((offset) => Math.min(0, offset + 1))}
+            disabled={weekOffset === 0}
+            aria-label="Next week"
+            className="btn-tactile px-2 py-1"
+          >
+            Next
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className="overflow-x-auto pb-1">
         <div
           className={`grid gap-1 ${
-            range === "weekly" ? "grid-cols-7 max-w-sm" : range === "monthly" ? "grid-cols-7 max-w-md" : "grid-flow-col grid-rows-7 w-max"
+            range === "weekly"
+              ? "grid-cols-7 min-w-[560px] gap-2"
+              : range === "monthly"
+                ? "grid-cols-7 max-w-md"
+                : "grid-flow-col grid-rows-7 w-max"
           }`}
           role="grid"
-          aria-label="AI coding activity calendar"
+          aria-label={range === "weekly" ? "Weekly activity by day" : "Daily activity calendar"}
         >
           {visibleGrid.map((cell) => {
             const day = cell.day;
@@ -176,6 +213,7 @@ export function ActivityCalendar({
             const val = cell.data ? cell.data[metric] : 0;
             const lvl = levelFor(val);
             const active = selectedDay === day;
+            const weekday = cell.data?.weekday ?? (new Date(`${day}T12:00:00`).getDay() + 6) % 7;
             return (
               <button
                 key={cell.key}
@@ -183,18 +221,38 @@ export function ActivityCalendar({
                 onClick={() => openDay(day)}
                 title={`${day}: ${fmtMetric(val)} ${METRIC_LABELS[metric]}`}
                 aria-label={`${day}, ${fmtMetric(val)} ${METRIC_LABELS[metric]}`}
-                style={{ backgroundColor: INTENSITY_STYLES[lvl] }}
-                className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-[3px] border transition-transform hover:scale-125 cursor-pointer ${
-                  active ? "border-[var(--ink)] ring-1 ring-[var(--ink)]" : "border-transparent"
+                style={range === "weekly" ? undefined : { backgroundColor: INTENSITY_STYLES[lvl] }}
+                className={`${
+                  range === "weekly"
+                    ? "flex flex-col items-center justify-center gap-1.5 p-2 rounded-lg border bg-[var(--surface)] hover:bg-[var(--surface-inset)]"
+                    : "w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-[3px] border hover:scale-125"
+                } transition-transform cursor-pointer ${
+                  active ? "border-[var(--ink)] ring-1 ring-[var(--ink)]" : "border-[var(--border)]/50"
                 }`}
-              />
+              >
+                {range === "weekly" ? (
+                  <>
+                    <span className="text-[10px] font-medium text-[var(--ink-muted)]">{WEEKDAYS[weekday]}</span>
+                    <span className="text-[10px] text-[var(--ink-faint)]">{day.slice(5)}</span>
+                    <span
+                      className="w-8 h-8 rounded-md"
+                      style={{ backgroundColor: INTENSITY_STYLES[lvl] }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[10px] num-tabular text-[var(--ink-muted)]">{fmtMetric(val)}</span>
+                  </>
+                ) : null}
+              </button>
             );
           })}
         </div>
       </div>
 
       <div className="flex items-center justify-between text-[11px] text-[var(--ink-faint)] mt-2">
-        <span>{visibleGrid.find((cell) => cell.day)?.day} → {visibleGrid.slice().reverse().find((cell) => cell.day)?.day}</span>
+        <span>
+          {range === "weekly" && `${activeDays}/7 active days · ${fmtMetric(weeklyTotal)} ${METRIC_LABELS[metric]} · `}
+          {visibleGrid.find((cell) => cell.day)?.day} → {visibleGrid.slice().reverse().find((cell) => cell.day)?.day}
+        </span>
         <div className="flex items-center gap-1">
           <span>Less</span>
           {INTENSITY_STYLES.map((bg, i) => (
