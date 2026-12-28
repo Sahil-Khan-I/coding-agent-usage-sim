@@ -5,9 +5,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Optional
+
+from scanner import __version__
 
 from scanner.adapters.base import DiscoveryContext, ScanOptions
 from scanner.adapters.registry import backfill_history, build_adapters, build_compatibility_matrix, discover_all, scan_all
@@ -57,6 +61,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         description="AgentScope local AI coding agent observatory CLI",
         parents=[common],
     )
+    parser.add_argument("--version", action="version", version=f"agentscope {__version__}")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -119,6 +124,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=4318)
     p_serve.add_argument("--no-watcher", action="store_true")
+
+    p_launch = sub.add_parser("launch", parents=[common], help="Launch both the local engine and web observatory in one command")
+    p_launch.add_argument("--dev", action="store_true", help="Run Next.js in dev mode instead of production bundle")
+    p_launch.add_argument("--no-open", action="store_true", help="Do not open the browser automatically")
+    p_launch.add_argument("--no-watcher", action="store_true", help="Disable background live log polling")
 
     sub.add_parser("reset", parents=[common], help="Delete all imported local AgentScope data")
 
@@ -294,7 +304,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.command == "doctor":
         import importlib.util
         import platform
-        import shutil
         import socket
 
         from scanner.system_info import detect_system_info
@@ -485,6 +494,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         app = create_app(data_dir=data_dir, enable_watcher=not args.no_watcher)
         uvicorn.run(app, host=host, port=args.port, log_level="info")
         return 0
+
+    if args.command == "launch":
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        dev_script = repo_root / "scripts" / "dev.mjs"
+        node_bin = shutil.which("node")
+        if not dev_script.exists() or not node_bin:
+            print("Error: Node.js and scripts/dev.mjs are required to launch the web UI. Use `agentscope serve` for headless API.", file=sys.stderr)
+            return 1
+        cmd = [node_bin, str(dev_script)]
+        if not args.dev:
+            cmd.append("--prod")
+        if not args.no_open:
+            cmd.append("--open")
+        if args.no_watcher:
+            cmd.append("--no-watcher")
+        try:
+            proc = subprocess.run(cmd, cwd=str(repo_root))
+            return int(proc.returncode)
+        except KeyboardInterrupt:
+            return 0
 
     return 1
 

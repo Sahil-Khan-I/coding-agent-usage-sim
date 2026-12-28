@@ -58,3 +58,41 @@ jobs:
         run: pnpm --filter @agentscope/web test
       - name: Build Next.js app
         run: pnpm --filter @agentscope/web build
+
+  e2e-built-app:
+    name: Built App E2E (Ubuntu)
+    runs-on: ubuntu-latest
+    needs: [python-tests, web-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - name: Install Python & Node deps
+        run: |
+          pip install -e ".[analytics,dev]"
+          pnpm install --frozen-lockfile
+          pnpm --filter @agentscope/web build
+          pnpm --filter @agentscope/web exec playwright install chromium
+      - name: Run Playwright E2E against built production app
+        run: |
+          AGENTSCOPE_DATA_DIR="$(mktemp -d)"
+          export AGENTSCOPE_DATA_DIR
+          agentscope serve --host 127.0.0.1 --port 4318 --no-watcher &
+          API_PID=$!
+          pnpm --filter @agentscope/web exec next start --port 3000 &
+          WEB_PID=$!
+          trap "kill $API_PID $WEB_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:4318/api/health && curl -sf http://127.0.0.1:3000 >/dev/null && break
+            sleep 1
+          done
+          curl -sf -X POST http://127.0.0.1:4318/api/demo/seed
+          AGENTSCOPE_WEB_URL=http://127.0.0.1:3000 pnpm --filter @agentscope/web run test:e2e

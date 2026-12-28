@@ -1,0 +1,28 @@
+name: AgentScope Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-artifacts:
+    name: Package Source & Checksums
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create versioned source & site archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p release-assets
+          git archive --format=tar.gz --prefix="agentscope-${TAG}/" HEAD > "release-assets/agentscope-${TAG}-source.tar.gz"
+          (cd release-assets && sha256sum "agentscope-${TAG}-source.tar.gz" > "agentscope-${TAG}-source.tar.gz.sha256")
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.sha256
+          generate_release_notes: true

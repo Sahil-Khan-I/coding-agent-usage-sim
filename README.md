@@ -1,82 +1,111 @@
 # AgentScope
 
-**A local dashboard and CLI for tracking AI coding agent usage and costs.**
+**Your entire AI coding life, measured.**
 
-AgentScope imports usage records from supported tools such as Codex CLI, Claude Code, Gemini CLI, and Cursor into a local SQLite database. Explore sessions, compare token usage and estimated costs across agents and models, and export usage reports.
+AgentScope is a local-first activity monitor, token accountant, session profiler, and API-equivalent cost observatory for AI coding agents. All parsing, SQLite WAL storage, pricing calculations, and PDF/Markdown/PNG exports run 100% locally on `127.0.0.1` with zero telemetry or cloud uploads.
 
-Open the dashboard for interactive charts and session drilldowns, or use the CLI to scan logs and summarize activity from your terminal. Demo data is available in Onboarding.
+![AgentScope Observatory Overview](docs/screenshots/desktop-overview-dark.png)
 
-## Quick Start (macOS / Linux)
+---
 
-Install Python 3.11 or 3.13, Node.js 22, and pnpm 10. Then clone the repository and run setup.
+## Quick Install & Launch (macOS & Linux)
+
+Requires **Python 3.11+** (or 3.9+) and **Node.js 22+**.
 
 ```zsh
 git clone https://github.com/Sahil-Khan-I/coding-agent-usage-sim.git agentscope
 cd agentscope
-bash scripts/bootstrap.sh
+bash scripts/install.sh
+agentscope launch
 ```
 
-From the repository root, start the Python engine and Next.js dashboard.
+Or run directly from the repo after bootstrapping (`bash scripts/bootstrap.sh`):
+- `npm start` — Start the production FastAPI engine + Next.js observatory (`http://127.0.0.1:3000`).
+- `npm run dev:open` — Start in development mode and open the browser automatically.
 
-```zsh
-npm run dev:open
-```
-
-The launcher prints the dashboard URL and opens it in your browser. If a default port is busy, use the URL printed in the terminal. Open **Onboarding** to load demo data or import usage from your installed agents. Press `Ctrl+C` to stop the launcher.
-
-Run these commands to diagnose the local setup, import supported logs, and inspect recent usage.
-
-```zsh
-.venv/bin/python -m scanner.cli.main doctor
-.venv/bin/python -m scanner.cli.main scan
-.venv/bin/python -m scanner.cli.main usage --last 7d
-```
+---
 
 ## Key Capabilities
 
-- **Native-Style Shell (`apps/web`)**: Collapsible sidebar (`[` shortcut) grouped into **OBSERVE** (`Overview`, `Activity`, `Agents`, `Sessions`, `Projects`, `Models`), **UNDERSTAND** (`Context`, `Costs & Subs`, `Cost Explorer`, `Simulator`, `Local vs Cloud`, `Research`, `Notebooks`), and **MANAGE** (`Reports Studio`, `AI Wrapped`, `Data Sources`, `Data Quality`, `Settings`), plus `⌘K` command palette.
-- **High-Speed SQLite WAL Engine (Schema v3)**: Non-null rollup counters reduce `1,000,000`-event cold overview queries from `9.25 s` to **`107 ms`** (`86.5×` faster) and real `162k`-event cold queries from `493 ms` to **`1.88 ms`**.
-- **Verified Zero-Diff Token Accounting**: Codex CLI normalized deltas reconcile exactly (`0` token discrepancy across all 11 real local sessions; see [Reconciliation Report](docs/reconciliation.md)).
-- **Interactive Analytics**: Activity Calendar with day drilldown drawer, Cost Microscope audit drawer with Markdown/JSON formula copy, Cost Category Waterfall, Request-level Cost Explorer, Apple Silicon hardware detection in `/local`, Live Activity Stream, Data Sources transparency, Reports Studio (selectable-text ReportLab PDFs, GitHub Markdown, HTML, CSV, ZIP), AI Wrapped recap slides, and Research Notebooks.
+- **Observatory Overview:** Track observed tokens, estimated API-equivalent value, active coding days, activity streaks, weekly day×hour heatmap, log-scaled activity calendar, period-over-period comparisons, and personal usage budgets.
+- **Trustworthy Multi-Agent Capture:** Handles Codex `state_5.sqlite` + `archived_sessions`, Claude Code streaming deduplication (`message.id` / `uuid`), GitHub Copilot `session.usage_record` (`copilotUsage.tokenDetails`), OpenCode `opencode.db`, Gemini CLI, Cursor, Antigravity, and local gateways (Ollama, LM Studio, LiteLLM, vLLM).
+- **Transparent Decimal Pricing Engine (`v2026.12.5`):** Never silently substitutes prices for unknown models, separates API-equivalent value from actual billing and subscriptions, and provides turn-level formula inspection in Cost Explorer.
+- **Session Profiler & Comparison:** Inspect per-model breakdowns, model switches, tool categories, subagent lanes, and largest requests, or compare two sessions side by side.
+- **AgentScope Wrapped & Reports Studio:** Export 1200×630 PNG/SVG recap cards and selectable-text PDF, Markdown, HTML, CSV, and ZIP bundles with project-name anonymization enabled by default.
 
-## Documentation
+<details>
+<summary>More screenshots: Session Profiler, Data Quality & AI Wrapped</summary>
 
-- [Architecture & Repository Audit](docs/architecture.md)
+| Session Profiler | Coverage & Reconciliation | AI Wrapped |
+| --- | --- | --- |
+| ![Session Profiler](docs/screenshots/desktop-session-profiler.png) | ![Data Quality](docs/screenshots/desktop-data-quality.png) | ![AI Wrapped](docs/screenshots/desktop-wrapped.png) |
+
+</details>
+
+---
+
+## Supported Integrations & Limitations
+
+| Integration | Session History | Token Breakdown | Cost Estimation | Notes |
+| --- | --- | --- | --- | --- |
+| **OpenAI Codex CLI** | Full | Full (`sessions/`) / Summary (`state_5.sqlite`) | Official API rates | Older rotated rollouts preserve summary totals without inventing token splits |
+| **Claude Code** | Full | Full (in/out/cache read/write) | Official API rates | Deduplicates streaming chunks & forked subagents |
+| **GitHub Copilot** | Full | Full (`session.usage_record`) | Official API rates | Uses `copilotUsage.tokenDetails` for exact uncached vs cache splits |
+| **Gemini CLI** | Full | Full (incl. thoughts & cache) | Official API rates | Separates cached tokens from input |
+| **OpenCode** | Full | Full (`opencode.db` messages) | Local `$0.00` or API | Supports Ollama/local providers & cloud models |
+| **Cursor / Antigravity** | Metadata | Unavailable locally | Unavailable | Local SQLite lacks token counts; shown honestly as `Unavailable` |
+| **Ollama / LM Studio** | Local manifests / logs | Partial / Unavailable | `$0.00` local | Hardware ownership modeled in Local vs Cloud |
+
+See [Compatibility Matrix](docs/compatibility-matrix.md) for all 26 adapters.
+
+---
+
+## CLI Examples
+
+```zsh
+agentscope doctor         # Check Python, Node, SQLite WAL, and adapter health
+agentscope discover       # List detected local coding agents
+agentscope scan           # Incremental scan of new local logs
+agentscope backfill       # Safe full historical backfill + reprice
+agentscope usage          # Usage summary (--today, --last 7d, or all-time)
+agentscope reconcile      # Compare source sessions on disk vs SQLite database
+agentscope models-audit   # Audit observed models and pricing coverage
+agentscope integrity      # Verify zero duplicate records and zero rollup drift
+agentscope reprice        # Recalculate API-equivalent costs and rebuild rollups
+agentscope launch         # Launch full production web observatory
+```
+
+---
+
+## Privacy & Security
+
+- **Zero cloud uploads or telemetry.** Everything runs on `127.0.0.1` and persists to `~/.agentscope/agentscope.db`.
+- **Read-only access:** Source logs and SQLite databases are opened with `mode=ro` and never modified.
+- **No credential scanning:** `.ssh`, `.gnupg`, `.aws`, Keychain, cookies, `.env`, and `auth.json` are explicitly blocked.
+- **Prompt privacy:** Raw prompts and source code are excluded by default unless local content inspection is explicitly enabled in Settings.
+
+See [Privacy & Security Model](docs/privacy-and-security.md) and [Architecture](docs/architecture.md).
+
+---
+
+## Supported Platforms & Packaging
+
+- **Verified Platforms:** macOS (Apple Silicon & Intel) and Linux via source/CLI installer (`bash scripts/install.sh`).
+- **macOS Local App Bundle:** `bash scripts/build_macos_app.sh` builds an unsigned local `AgentScope.app` + `.zip` + `.sha256` under `dist/`. External distribution requires Apple Developer ID signing and notarization; see [Desktop Packaging](docs/desktop-packaging.md).
+
+---
+
+## Troubleshooting
+
+- **Ports `4318` or `3000` already in use:** `agentscope launch` / `npm start` automatically probes and selects the next free loopback port and prints the URL.
+- **Missing older sessions:** Run `agentscope backfill` (or click **Run Historical Backfill** in `/data-quality`).
+- **Unpriced models:** Check `agentscope models-audit` or map an alias override / custom rate in `/data-quality` or `/costs`.
+
+---
+
+## Documentation & License
+
+- [Scanner & Pricing Overhaul Handoff](SCANNER_PRICING_HANDOFF.md)
 - [Token Accounting Reconciliation](docs/reconciliation.md)
-- [Adapter Compatibility Matrix](docs/compatibility-matrix.md)
-- [Reproducible Benchmarks (Before & After)](docs/benchmarks.md)
-- [Native macOS Desktop Packaging Plan](docs/desktop-packaging.md)
-- [Privacy & Security Model](docs/privacy-and-security.md)
-
-## Testing
-
-Run these checks from the repository root after setup.
-
-```zsh
-.venv/bin/ruff check scanner tests/unit tests/benchmarks
-.venv/bin/pytest -q
-pnpm -r typecheck
-npm --prefix apps/web test
-npm --prefix apps/web run build
-```
-
-Generate a synthetic report in a temporary directory to try report generation without importing agent logs. AgentScope tracks simulated and observed usage separately.
-
-```zsh
-report_dir="$(mktemp -d)"
-.venv/bin/python -m scripts.simulate --out-dir "$report_dir"
-ls -lh "$report_dir"
-```
-
-For the browser walkthrough, run `npm start` in one terminal after building. Then run the following in a second terminal, using the dashboard URL printed by the launcher.
-
-```zsh
-npm --prefix apps/web exec -- playwright install chromium
-AGENTSCOPE_WEB_URL=http://127.0.0.1:3000 npm --prefix apps/web run test:e2e
-```
-
-Playwright walks through 19 dashboard routes on desktop and checks the Overview, Sessions, and Simulator layouts on tablet and mobile. The session profiler check runs when the Sessions table has an entry. Screenshots are saved under `apps/web/test-results/`.
-
-## License
-
-[MIT License](LICENSE)
+- [Reproducible Benchmarks](docs/benchmarks.md)
+- [Contributing Guide](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)

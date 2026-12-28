@@ -71,23 +71,39 @@ test.describe("AgentScope Live Observatory Verification", () => {
     await expect(page.getByPlaceholder("Jump to view, session ID, project, or model...")).toBeVisible();
     await page.keyboard.press("Escape");
 
-    // Test Dark Theme toggle
-    const themeBtn = page.getByLabel("Toggle color theme").first();
-    if (await themeBtn.isVisible()) {
-      await themeBtn.click();
+    // Test Theme Picker (dark default -> light -> dark)
+    const themeSelect = page.getByLabel("Choose color theme").first();
+    if (await themeSelect.isVisible()) {
+      await themeSelect.selectOption("dark");
       await page.waitForTimeout(450);
       await page.screenshot({
         path: testInfo.outputPath("desktop-overview-dark.png"),
         fullPage: false,
       });
-      await themeBtn.click();
+      await themeSelect.selectOption("current");
+      await page.waitForTimeout(300);
+      await page.screenshot({
+        path: testInfo.outputPath("desktop-overview-light.png"),
+        fullPage: false,
+      });
+      await themeSelect.selectOption("dark");
     }
+
+    // Verify Wrapped PNG export control & Data Quality reconciliation table
+    await page.goto("/wrapped", { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(500);
+    await expect(page.getByRole("button", { name: /Export PNG/i })).toBeVisible();
+
+    await page.goto("/data-quality", { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(500);
+    await expect(page.getByText("Historical Session Reconciliation")).toBeVisible();
 
     expect(errors, `Console/page errors: ${errors.join("; ")}`).toEqual([]);
   });
 
-  test("tablet and mobile responsive layout checks", async ({ page }, testInfo) => {
+  test("laptop, tablet, and mobile responsive layout checks", async ({ page }, testInfo) => {
     for (const vp of [
+      { name: "laptop", width: 1280, height: 800 },
       { name: "tablet", width: 768, height: 1024 },
       { name: "mobile", width: 390, height: 844 },
     ]) {
