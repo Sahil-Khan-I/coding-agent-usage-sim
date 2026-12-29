@@ -48,28 +48,24 @@ interface NavItem {
 
 const NAV_GROUPS: Array<{ title: string; collapsible?: boolean; items: NavItem[] }> = [
   {
-    title: "Observe",
+    title: "Primary",
     items: [
       { href: "/", label: "Overview", icon: LayoutDashboard },
       { href: "/activity", label: "Activity", icon: Radio },
       { href: "/agents", label: "Agents", icon: Bot },
-      { href: "/sessions", label: "Sessions", icon: Terminal },
       { href: "/projects", label: "Projects", icon: FolderGit2 },
-      { href: "/models", label: "Models", icon: Cpu },
-    ],
-  },
-  {
-    title: "Analyze",
-    items: [
-      { href: "/costs", label: "Costs & Subs", icon: Coins },
+      { href: "/costs", label: "Economics", icon: Coins },
       { href: "/reports", label: "Reports", icon: Share2 },
-      { href: "/wrapped", label: "AI Wrapped", icon: Sparkles },
+      { href: "/settings", label: "Settings", icon: Settings },
     ],
   },
   {
-    title: "Advanced",
+    title: "Views & Tools",
     collapsible: true,
     items: [
+      { href: "/sessions", label: "Sessions", icon: Terminal },
+      { href: "/models", label: "Models", icon: Cpu },
+      { href: "/wrapped", label: "AI Wrapped", icon: Sparkles },
       { href: "/explorer", label: "Cost Explorer", icon: ListTree },
       { href: "/context", label: "Context", icon: Layers },
       { href: "/simulator", label: "Simulator", icon: SlidersHorizontal },
@@ -78,7 +74,6 @@ const NAV_GROUPS: Array<{ title: string; collapsible?: boolean; items: NavItem[]
       { href: "/notebooks", label: "Notebooks", icon: BookOpen },
       { href: "/data-sources", label: "Data Sources", icon: Database },
       { href: "/data-quality", label: "Data Quality", icon: ShieldCheck },
-      { href: "/settings", label: "Settings", icon: Settings },
     ],
   },
 ];

@@ -66,6 +66,14 @@ export default function CostsPage() {
     categories: Array<{ key: string; label: string; usd: number }>;
     coverage: { requestCoverageShare: number | null; tokenCoverageShare: number | null; pricedRequests: number; tokenizedRequests: number };
   } | null>(null);
+  const [econ, setEcon] = useState<{
+    summary: { avgDailyApiUsd: number; forecast30dApiUsd: number };
+    billingBlocks: {
+      blockHours: number;
+      totalBlocks: number;
+      blocks: Array<{ id: string; startTime: string; requests: number; totalTokens: number; estimatedUsd: number; burnRateUsdPerHr: number; isActive: boolean; remainingMinutes: number; models: string[] }>;
+    };
+  } | null>(null);
   const [allocMethod, setAllocMethod] = useState("none");
 
   const [planProvider, setPlanProvider] = useState("openai");
@@ -91,6 +99,9 @@ export default function CostsPage() {
     setData(res);
     apiGet<typeof waterfall>(`/api/costs/waterfall${filters.includeSimulated ? "?includeSimulated=true" : ""}`)
       .then(setWaterfall)
+      .catch(() => {});
+    apiGet<typeof econ>(`/api/economics${filters.includeSimulated ? "?includeSimulated=true" : ""}`)
+      .then(setEcon)
       .catch(() => {});
   }, [filters.includeSimulated, allocMethod]);
 
@@ -373,6 +384,49 @@ export default function CostsPage() {
           )}
         </section>
       </div>
+
+      {/* Rolling 5-Hour Billing Blocks & 30-Day Forecast (ccusage-style) */}
+      {econ && (
+        <section className="panel-surface p-5 mb-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div>
+              <h2 className="text-base font-semibold">Rolling {econ.billingBlocks.blockHours}-Hour Billing Blocks &amp; Burn Rate</h2>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Avg daily API-equiv: <strong className="font-mono-tech">{formatUsd(econ.summary.avgDailyApiUsd)}</strong> · Projected 30d run rate: <strong className="font-mono-tech">{formatUsd(econ.summary.forecast30dApiUsd)}</strong> · {econ.billingBlocks.totalBlocks} blocks observed
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto max-h-64 overflow-y-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-[var(--ink-faint)] border-b border-[var(--border)]">
+                  <th className="pb-2 pr-3 font-medium">Window Start (UTC)</th>
+                  <th className="pb-2 px-2 font-medium text-right">Requests</th>
+                  <th className="pb-2 px-2 font-medium text-right">Tokens</th>
+                  <th className="pb-2 px-2 font-medium text-right">API-Equiv</th>
+                  <th className="pb-2 px-2 font-medium text-right">Burn Rate</th>
+                  <th className="pb-2 pl-3 font-medium">Models</th>
+                </tr>
+              </thead>
+              <tbody>
+                {econ.billingBlocks.blocks.map((b) => (
+                  <tr key={b.id} className="border-b border-[var(--border)] last:border-0">
+                    <td className="py-1.5 pr-3 font-mono-tech whitespace-nowrap">
+                      {b.startTime.slice(0, 16).replace("T", " ")}
+                      {b.isActive && <span className="ml-2 pastel-pill pill-sage">active · {b.remainingMinutes}m left</span>}
+                    </td>
+                    <td className="py-1.5 px-2 text-right num-tabular">{b.requests.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-right num-tabular">{b.totalTokens.toLocaleString()}</td>
+                    <td className="py-1.5 px-2 text-right num-tabular font-semibold">{formatUsd(b.estimatedUsd)}</td>
+                    <td className="py-1.5 px-2 text-right num-tabular">${b.burnRateUsdPerHr.toFixed(2)}/hr</td>
+                    <td className="py-1.5 pl-3 font-mono-tech text-[var(--ink-muted)] truncate max-w-[200px]">{b.models.join(", ") || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Pricing Registry & Custom Override */}
       <section className="panel-surface p-5">
