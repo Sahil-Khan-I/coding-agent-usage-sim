@@ -31,14 +31,16 @@ function findPython() {
 }
 
 function checkPortFree(port, host = "127.0.0.1") {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.once("error", () => resolve(false));
-    srv.once("listening", () => {
-      srv.close(() => resolve(true));
+  const canBind = (bindHost) =>
+    new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.once("error", () => resolve(false));
+      srv.once("listening", () => {
+        srv.close(() => resolve(true));
+      });
+      srv.listen(port, bindHost);
     });
-    srv.listen(port, host);
-  });
+  return canBind(host).then((ok) => (ok ? canBind("::") : false));
 }
 
 async function findFreePort(preferred, attempts = 25) {
