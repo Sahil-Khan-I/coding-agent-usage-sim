@@ -8,12 +8,13 @@
   <meta property="og:title" content="AgentScope — Your entire AI coding life, measured." />
   <meta property="og:description" content="You write code with AI. But how much AI are you actually using? 100% local-first observatory for AI coding agents." />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="../docs/screenshots/desktop-overview-dark.png" />
-  <link rel="icon" type="image/svg+xml" href="../assets/AgentScope.svg" />
+  <meta property="og:image" content="./assets/desktop-overview-dark.png" />
+  <link rel="icon" type="image/svg+xml" href="./assets/AgentScope.svg" />
   <style>
     :root {
       --bg: #111311;
       --surface: #181b17;
+      --surface-inset: #0d0f0d;
       --border: #272b25;
       --ink: #f3f1e8;
       --muted: #b4b6ad;
@@ -25,20 +26,20 @@
       background: var(--bg);
       color: var(--ink);
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-      line-height: 1.55;
+      line-height: 1.58;
       -webkit-font-smoothing: antialiased;
     }
     a { color: inherit; text-decoration: none; }
     .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
     header {
       border-bottom: 1px solid var(--border);
-      padding: 18px 0;
+      padding: 16px 0;
       position: sticky; top: 0; background: rgba(17, 19, 17, 0.92); backdrop-filter: blur(8px); z-index: 20;
     }
     .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; }
     .brand img { width: 28px; height: 28px; }
-    .nav-links { display: flex; gap: 22px; font-size: 14px; color: var(--muted); align-items: center; }
+    .nav-links { display: flex; gap: 20px; font-size: 14px; color: var(--muted); align-items: center; }
     .nav-links a:hover { color: var(--ink); }
     .btn {
       display: inline-flex; align-items: center; gap: 8px;
@@ -47,55 +48,74 @@
     }
     .btn:hover { opacity: 0.9; }
     .btn-primary { background: var(--lime); color: #0f140c; border-color: var(--lime); }
-    .hero { padding: 72px 0 48px; text-align: center; }
+    .hero { padding: 68px 0 48px; text-align: center; }
     .pill {
       display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
       background: #1e2d18; color: #d9f99d; border: 1px solid #394036; margin-bottom: 20px;
     }
     h1 {
-      font-family: Georgia, "Iowan Old Style", serif; font-size: clamp(2.2rem, 5vw, 3.8rem);
+      font-family: Georgia, "Iowan Old Style", serif; font-size: clamp(2.1rem, 5vw, 3.6rem);
       line-height: 1.1; letter-spacing: -0.02em; max-width: 820px; margin: 0 auto 20px;
     }
-    .lead { color: var(--muted); font-size: 18px; max-width: 640px; margin: 0 auto 30px; }
-    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 48px; }
+    .lead { color: var(--muted); font-size: 18px; max-width: 650px; margin: 0 auto 28px; }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 44px; }
     .shot-frame {
       border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
       background: var(--surface); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
     }
     .shot-frame img { width: 100%; display: block; }
-    .section { padding: 64px 0; border-top: 1px solid var(--border); }
+    .section { padding: 60px 0; border-top: 1px solid var(--border); }
     .section h2 { font-family: Georgia, serif; font-size: 28px; margin-bottom: 10px; }
-    .section .sub { color: var(--muted); margin-bottom: 32px; max-width: 660px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; }
+    .section .sub { color: var(--muted); margin-bottom: 28px; max-width: 700px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
     .card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 22px;
     }
     .card h3 { font-size: 16px; margin-bottom: 8px; color: var(--ink); }
     .card p { font-size: 14px; color: var(--muted); }
+    .step-num {
+      display: inline-block; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px;
+      color: var(--lime); background: #1e2d18; border: 1px solid #394036;
+      padding: 2px 8px; border-radius: 6px; margin-bottom: 10px; font-weight: 600;
+    }
     .codebox {
-      background: #0d0f0d; border: 1px solid var(--border); border-radius: 10px;
-      padding: 18px 20px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px;
-      overflow-x: auto; color: #d9f99d;
+      background: var(--surface-inset); border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px 18px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px;
+      overflow-x: auto; color: #d9f99d; line-height: 1.65; margin-top: 12px;
+    }
+    .note-box {
+      background: #1d1a14; border: 1px solid #443720; color: #fde68a; border-radius: 10px;
+      padding: 14px 18px; font-size: 13px; margin-top: 18px;
     }
     .agents-list { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
     .agent-tag {
       padding: 6px 12px; border-radius: 7px; border: 1px solid var(--border);
       background: var(--surface); font-size: 13px; color: var(--muted);
     }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 14px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+    code { font-family: ui-monospace, SFMono-Regular, monospace; color: #d9f99d; font-size: 0.92em; }
     footer { border-top: 1px solid var(--border); padding: 32px 0; color: var(--muted); font-size: 13px; }
+    @media (max-width: 640px) {
+      .nav-links a:not(.btn) { display: none; }
+      .hero { padding: 48px 0 36px; }
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="container nav">
       <a class="brand" href="#">
-        <img src="../assets/AgentScope.svg" alt="AgentScope icon" />
+        <img src="./assets/AgentScope.svg" alt="AgentScope icon" />
         <span>AgentScope</span>
       </a>
       <nav class="nav-links">
         <a href="#features">Capabilities</a>
+        <a href="#guide">Guide</a>
         <a href="#agents">Integrations</a>
-        <a href="#install">Install</a>
+        <a href="#cli">CLI</a>
         <a href="https://github.com/Sahil-Khan-I/coding-agent-usage-sim" class="btn">GitHub</a>
       </nav>
     </div>
@@ -110,11 +130,16 @@
         cache efficiency, session timelines, and habits across every tool on your machine.
       </p>
       <div class="cta-row">
-        <a href="#install" class="btn btn-primary">Install Locally</a>
+        <a href="#guide" class="btn btn-primary">How to Install &amp; Use</a>
         <a href="https://github.com/Sahil-Khan-I/coding-agent-usage-sim" class="btn">View Source on GitHub</a>
       </div>
       <div class="shot-frame">
-        <img src="../docs/screenshots/desktop-overview-dark.png" alt="AgentScope dark observatory overview screenshot" />
+        <img src="./assets/desktop-overview-dark.png" alt="AgentScope dark observatory overview screenshot" />
+      </div>
+      <div class="note-box" style="text-align:left; max-width:860px; margin:20px auto 0;">
+        <strong>Why AgentScope runs locally:</strong> This site is the public showcase &amp; documentation hub on Cloudflare.
+        Your real coding logs (<code>~/.codex</code>, <code>~/.claude</code>, <code>~/.copilot</code>, <code>~/.cursor</code>,
+        <code>~/.gemini</code>, etc.) never leave your computer — AgentScope runs on <code>127.0.0.1</code> and reads them in read-only mode.
       </div>
     </section>
 
@@ -145,47 +170,100 @@
     </section>
 
     <section class="section container">
-      <div class="grid">
+      <div class="grid-2">
         <div class="shot-frame">
-          <img src="../docs/screenshots/desktop-session-profiler.png" alt="AgentScope session timeline profiler" />
+          <img src="./assets/desktop-session-profiler.png" alt="AgentScope session timeline profiler" />
         </div>
         <div class="shot-frame">
-          <img src="../docs/screenshots/desktop-wrapped.png" alt="AgentScope AI Wrapped shareable card" />
+          <img src="./assets/desktop-wrapped.png" alt="AgentScope AI Wrapped shareable card" />
+        </div>
+      </div>
+      <div class="shot-frame" style="margin-top:18px;">
+        <img src="./assets/desktop-data-quality.png" alt="AgentScope Coverage, Reconciliation, and Diagnostics page" />
+      </div>
+    </section>
+
+    <section id="guide" class="section container">
+      <h2>How to Install &amp; Use AgentScope</h2>
+      <p class="sub">Tested on macOS (Apple Silicon &amp; Intel) and Linux. Requires Python 3.11+ (or 3.9+) and Node.js 22+.</p>
+
+      <div class="grid">
+        <div class="card">
+          <span class="step-num">STEP 1 · INSTALL</span>
+          <h3>Clone &amp; run one-command setup</h3>
+          <p>Creates <code>.venv</code>, installs the Python engine &amp; Next.js bundle, builds production assets, and links <code>agentscope</code> into <code>~/.local/bin</code>.</p>
+          <pre class="codebox">git clone https://github.com/Sahil-Khan-I/coding-agent-usage-sim.git agentscope
+cd agentscope
+bash scripts/install.sh</pre>
+        </div>
+        <div class="card">
+          <span class="step-num">STEP 2 · LAUNCH</span>
+          <h3>Start engine + dashboard together</h3>
+          <p>Starts the loopback FastAPI engine and built Next.js UI, picks free ports automatically if 3000/4318 are busy, opens your browser, and shuts down cleanly on <code>Ctrl+C</code>.</p>
+          <pre class="codebox">agentscope launch
+# or from repo:
+npm start</pre>
+        </div>
+        <div class="card">
+          <span class="step-num">STEP 3 · IMPORT</span>
+          <h3>Discover &amp; scan local history</h3>
+          <p>Visit <strong>/onboarding</strong> to detect installed tools and import your sessions, or click <strong>Run Historical Backfill</strong> inside <strong>Data Quality</strong>.</p>
+          <pre class="codebox">agentscope discover
+agentscope backfill
+agentscope reconcile</pre>
+        </div>
+        <div class="card">
+          <span class="step-num">STEP 4 · EXPLORE</span>
+          <h3>Analyze, audit, budget &amp; share</h3>
+          <p>Use <strong>Overview</strong> for trends &amp; budgets, <strong>Sessions</strong> to compare runs side by side, <strong>AI Wrapped</strong> for PNG/SVG cards, and <strong>Reports</strong> for PDF/Markdown/ZIP exports.</p>
         </div>
       </div>
     </section>
 
+    <section id="cli" class="section container">
+      <h2>CLI Quick Reference</h2>
+      <p class="sub">Every diagnostic command supports <code>--json</code> for machine-readable output.</p>
+      <table>
+        <thead>
+          <tr><th>Command</th><th>What it does</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>agentscope doctor</code></td><td>Checks Python, Node, SQLite WAL integrity, ports, and adapter health</td></tr>
+          <tr><td><code>agentscope discover</code></td><td>Lists detected local coding agents and capability matrices</td></tr>
+          <tr><td><code>agentscope scan</code></td><td>Incrementally imports new turns and sessions from local logs</td></tr>
+          <tr><td><code>agentscope backfill</code></td><td>Safely re-scans historical records without deleting existing data, then reprices</td></tr>
+          <tr><td><code>agentscope reconcile</code></td><td>Compares source sessions on disk against imported SQLite sessions</td></tr>
+          <tr><td><code>agentscope models-audit</code></td><td>Shows request-level &amp; token-weighted pricing coverage for every observed model</td></tr>
+          <tr><td><code>agentscope reprice</code></td><td>Recalculates API-equivalent estimates and rebuilds daily/session rollups</td></tr>
+          <tr><td><code>agentscope integrity</code></td><td>Audits duplicate records, orphan events, and 3-way USD reconciliation</td></tr>
+          <tr><td><code>agentscope usage --last 7d</code></td><td>Summarizes observed tokens, sessions, and API-equivalent value</td></tr>
+          <tr><td><code>agentscope launch</code></td><td>Launches the local FastAPI engine and built web observatory</td></tr>
+        </tbody>
+      </table>
+    </section>
+
     <section id="agents" class="section container">
       <h2>Supported Local Integrations</h2>
-      <p class="sub">Read-only inspection of authorized local storage. No browser cookies, Keychain, or API keys are ever read.</p>
+      <p class="sub">Read-only inspection of authorized local storage. No browser cookies, Keychain, or API keys are ever read. Unavailable fields stay <code>Unavailable</code> rather than being fabricated.</p>
       <div class="agents-list">
         <span class="agent-tag">OpenAI Codex CLI</span>
         <span class="agent-tag">Claude Code</span>
         <span class="agent-tag">GitHub Copilot CLI/SDK</span>
         <span class="agent-tag">Gemini CLI</span>
         <span class="agent-tag">OpenCode</span>
-        <span class="agent-tag">Cursor</span>
-        <span class="agent-tag">Antigravity</span>
+        <span class="agent-tag">Cursor (metadata)</span>
+        <span class="agent-tag">Antigravity (metadata)</span>
         <span class="agent-tag">Cline / Roo Code / Kilo Code</span>
         <span class="agent-tag">Continue / Aider / Windsurf</span>
         <span class="agent-tag">Ollama / LM Studio / LiteLLM / vLLM</span>
       </div>
-    </section>
-
-    <section id="install" class="section container">
-      <h2>Install &amp; Launch Locally</h2>
-      <p class="sub">Tested on macOS (Apple Silicon &amp; Intel) and Linux. Requires Python 3.11+ and Node.js 22+.</p>
-      <pre class="codebox">git clone https://github.com/Sahil-Khan-I/coding-agent-usage-sim.git agentscope
-cd agentscope
-bash scripts/install.sh
-agentscope launch</pre>
     </section>
   </main>
 
   <footer>
     <div class="container" style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px;">
       <span>AgentScope v0.5.0 · Local-first AI coding observatory</span>
-      <span>MIT License · Zero telemetry · 127.0.0.1 loopback only</span>
+      <span>MIT License · Zero telemetry · Hosted on Cloudflare Pages/Workers</span>
     </div>
   </footer>
 </body>

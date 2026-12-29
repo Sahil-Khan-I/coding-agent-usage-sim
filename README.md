@@ -2,6 +2,8 @@
 
 **Your entire AI coding life, measured.**
 
+**Live Site & Guide:** [https://agentscope.showstartup.workers.dev](https://agentscope.showstartup.workers.dev) *(free Cloudflare Workers domain — public showcase & docs; your actual coding logs always stay 100% local on `127.0.0.1`)*
+
 AgentScope is a local-first activity monitor, token accountant, session profiler, and API-equivalent cost observatory for AI coding agents. All parsing, SQLite WAL storage, pricing calculations, and PDF/Markdown/PNG exports run 100% locally on `127.0.0.1` with zero telemetry or cloud uploads.
 
 ![AgentScope Observatory Overview](docs/screenshots/desktop-overview-dark.png)
@@ -60,7 +62,46 @@ See [Compatibility Matrix](docs/compatibility-matrix.md) for all 26 adapters.
 
 ---
 
-## CLI Examples
+## Detailed Guide: How to Use AgentScope
+
+### 1. First-Time Setup & Onboarding
+1. Run `bash scripts/install.sh` once to create `.venv`, install Python & Node dependencies, build the Next.js production bundle, and link `agentscope` into `~/.local/bin/agentscope`.
+2. Start AgentScope with `agentscope launch` (or `npm start` from the repo). The launcher starts the local FastAPI engine (`127.0.0.1:4318`) and built web observatory (`127.0.0.1:3000`, or the next free port such as `3100` if busy), verifies `/api/health`, opens your browser, and stops both processes cleanly on `Ctrl+C`.
+3. Open **Onboarding** (`/onboarding`) to:
+   - Click **Discover** to detect installed coding agents on your machine (`~/.codex`, `~/.claude`, `~/.copilot`, `~/.cursor`, `~/.gemini`, `~/.local/share/opencode`, `~/.ollama`, etc.).
+   - Click **Start Scan** to import all local historical sessions into `~/.agentscope/agentscope.db` with live progress streaming.
+   - *(Optional)* Click **Seed Demo** to try the interface with clearly tagged synthetic data (`measurement = "simulated"`), kept strictly separate from your real observations.
+
+### 2. Daily Workflow & Global Controls
+- **Live Watcher:** While AgentScope is running, the background `LiveMonitor` incrementally picks up new turns and sessions every few seconds. Use the **Live / Paused** button in the top toolbar to pause or resume monitoring anytime, or click **Scan** for an immediate incremental scan.
+- **Persistent Global Filters:** Filter by **Today**, **Yesterday**, **7d**, **30d**, **Month**, **All time** (default), or **Custom** date range, plus **Agent**, **Model**, and **Project**. Every view and export uses the same filter semantics.
+- **Command Palette (`⌘K` / `Ctrl+K`):** Jump to any page, search sessions/projects/models, trigger an incremental scan, or switch color themes (`Dark · Graphite Lime`, `Light · Ivory Sage`, `Nord`, `Dracula`).
+- **Collapsible Sidebar (`[`):** Toggle compact icon-only mode. Primary views sit under **Observe** and **Analyze**; deep diagnostics, research, and settings sit inside the collapsible **Advanced** group.
+
+### 3. Key Pages & Workflows
+- **Overview (`/`):**
+  - Displays total observed tokens, estimated API-equivalent value (strictly separated from actual billed spend and subscriptions), active days, longest streak, pricing coverage, and previous-period delta comparisons when a bounded date range is active.
+  - Includes the **Expenditure & Volume Trajectory** chart (`Daily / Weekly / Monthly`), **Where Cost Originated** breakdown, log-scaled **Activity Calendar** (click any day for a drilldown drawer), and **Weekly Activity Heatmap** (weekday × local hour).
+- **Agents (`/agents`) & Sessions (`/sessions`):**
+  - Click any agent on `/agents` to jump directly into its full paginated session list.
+  - In `/sessions`, search by session ID, model, or project, paginate across your complete history, and check **any two sessions** to compare them side by side (duration, requests, tool calls, tokens, and API-equivalent cost).
+  - Open any session (`/sessions/<id>`) to inspect its cumulative token/cost curve, **Model Attribution & Switches**, **Largest Requests**, **Tool Categories**, subagent lanes, and per-event **Event Inspector**.
+- **Costs & Subs (`/costs`) & Cost Explorer (`/explorer`):**
+  - Track flat subscriptions separately from API-equivalent token valuations.
+  - Inspect exact decimal formulas, rates per 1M tokens, effective dates, and source URLs down to individual turns in **Cost Explorer** or via the **Cost Microscope** drawer on Overview.
+- **Coverage, Reconciliation & Backfill (`/data-quality`):**
+  - Compare independent source session counts on disk against imported SQLite records per agent.
+  - Click **Run Historical Backfill** to safely re-read older or newly added directories without deleting existing usage history.
+  - Review the **Observed Model Pricing Audit** table sorted by token volume. If a model appears unpriced, map an alias override inline (**Map**) or add a custom rate in `/costs` and click **Reprice All**.
+- **AI Wrapped (`/wrapped`):**
+  - Switch between **All Time**, **Monthly**, and **Annual** summaries, choose from 4 themes (`Graphite Lime`, `Ivory Sage`, `Amber Night`, `Nord Frost`), optionally add a display name, keep **Hide projects** checked for privacy, and click **Export PNG (1200×630)** or **SVG**.
+- **Reports Studio (`/reports`):**
+  - Export reproducible **PDF** (selectable text), **Markdown**, **HTML**, **CSV**, **JSON**, and **ZIP** bundles (defaults to **Lifetime** and **Anonymize project names** enabled).
+- **Personal Usage Budgets (`/settings`):**
+  - Configure separate **Monthly API-Equiv Threshold (USD)** and **Monthly Actual Spend Threshold (USD)** values, add/remove custom log directories, toggle individual agents, or opt into local-only content inspection.
+
+### 4. Headless / CLI-Only Workflow
+Use AgentScope directly in your terminal or scripts (add `--json` to any command for structured output):
 
 ```zsh
 agentscope doctor         # Check Python, Node, SQLite WAL, and adapter health
