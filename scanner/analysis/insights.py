@@ -167,4 +167,9 @@ def generate_insights(store: SQLiteStore, include_simulated: bool = False) -> li
             "calculation": f"{cov['pricedRequests']:,} / {cov['totalTokenizedRequests']:,} = {(cov['coverageShare'] or 0) * 100:.2f}%",
         })
 
+    # Attach explicit uncertainty & impact basis to every recommendation (never manufacture savings)
+    for item in insights:
+        item.setdefault("uncertainty", "Derived strictly from locally observed records; excluded metadata-only sources are omitted.")
+        item.setdefault("estimatedImpact", "Observational signal only — verify against actual provider invoices before changing plans.")
+
     return insights

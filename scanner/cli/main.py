@@ -15,7 +15,9 @@ from scanner import __version__
 
 from scanner.adapters.base import DiscoveryContext, ScanOptions
 from scanner.adapters.registry import backfill_history, build_adapters, build_compatibility_matrix, discover_all, scan_all
+from scanner.analysis.billing_blocks import compute_billing_blocks
 from scanner.analysis.diagnostics import audit_pricing_coverage, run_integrity_audit
+from scanner.analysis.economics import get_economics_intelligence
 from scanner.analysis.queries import (
     get_agents_comparison,
     get_overview,
@@ -119,6 +121,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("integrity", parents=[common], help="Run database integrity, rollup drift, and pricing coverage audit")
 
     sub.add_parser("pricing-verify", parents=[common], help="Verify pricing registry entries and calculate sample checks")
+
+    p_blk = sub.add_parser("blocks", parents=[common], help="Show rolling N-hour billing/quota blocks and burn rate (ccusage-style)")
+    p_blk.add_argument("--hours", type=int, default=5)
+    p_blk.add_argument("--agent", default=None)
+    p_blk.add_argument("--limit", type=int, default=15)
+
+    sub.add_parser("economics", parents=[common], help="Show repository/project economics, subscription allocation, and 30-day forecast")
 
     p_serve = sub.add_parser("serve", parents=[common], help="Run the local FastAPI service bound to 127.0.0.1")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -477,6 +486,36 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             print(f"Pricing v{out['version']} ({out['updatedAt']}): {out['modelsCount']} models across {len(out['providers'])} providers")
             print(f"Custom prices: {out['customPricesCount']}, Model overrides: {out['overridesCount']}")
+        return 0
+
+    if args.command == "blocks":
+        res = compute_billing_blocks(store, block_hours=args.hours, agent_id=args.agent, limit=args.limit)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        print(f"Rolling {res['blockHours']}h billing blocks: {res['totalBlocks']} total")
+        if res["activeBlock"]:
+            ab = res["activeBlock"]
+            print(f"  ACTIVE block: {ab['startTime'][:16]}Z · {ab['remainingMinutes']}m left · ${ab['estimatedUsd']:.4f} (proj ${ab['projectedUsd']:.4f} @ ${ab['burnRateUsdPerHr']:.4f}/hr)")
+        rows = [
+            [b["startTime"][:16], b["requests"], _fmt_num(b["totalTokens"]), _fmt_usd(b["estimatedUsd"]), f"${b['burnRateUsdPerHr']:.2f}/hr", ",".join(b["models"][:2])]
+            for b in res["blocks"]
+        ]
+        _print_table(["Block Start (UTC)", "Reqs", "Tokens", "API-Equiv", "Burn Rate", "Models"], rows)
+        return 0
+
+    if args.command == "economics":
+        res = get_economics_intelligence(store)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return 0
+        s = res["summary"]
+        print(f"API-Equiv Total: {_fmt_usd(s['totalApiEquivUsd'])} | Avg Daily: {_fmt_usd(s['avgDailyApiUsd'])} | 30d Forecast: {_fmt_usd(s['forecast30dApiUsd'])} | Subs: {_fmt_usd(s['monthlySubscriptionUsd'])}/mo")
+        rows = [
+            [p["name"], p["sessions"], _fmt_num(p["totalTokens"]), _fmt_usd(p["estimatedApiUsd"]), _fmt_usd(p["allocatedSubscriptionUsd"]), f"{p['usageShare'] * 100:.1f}%"]
+            for p in res["projects"]
+        ]
+        _print_table(["Project", "Sessions", "Tokens", "API-Equiv", "Alloc Sub", "Share"], rows)
         return 0
 
     if args.command == "reset":

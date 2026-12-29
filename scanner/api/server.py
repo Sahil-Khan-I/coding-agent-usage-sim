@@ -17,8 +17,10 @@ from pydantic import BaseModel
 
 from scanner.adapters.base import DiscoveryContext, ScanOptions
 from scanner.adapters.registry import backfill_history, build_compatibility_matrix, discover_all, scan_all
+from scanner.analysis.billing_blocks import compute_billing_blocks
 from scanner.analysis.demo import seed_interactive_demo
 from scanner.analysis.diagnostics import audit_pricing_coverage, run_integrity_audit
+from scanner.analysis.economics import get_economics_intelligence
 from scanner.analysis.explorer import get_data_quality, list_cost_events
 from scanner.analysis.insights import generate_insights
 from scanner.analysis.reconciliation import reconcile_agents
@@ -497,6 +499,36 @@ def create_app(data_dir: Optional[Path] = None, home_dir: Optional[Path] = None,
             pricing=load_pricing(),
             include_simulated=includeSimulated,
             allocation_method=allocationMethod,
+        )
+
+    @app.get("/api/economics")
+    def economics(
+        dateFrom: Optional[str] = Query(default=None),
+        dateTo: Optional[str] = Query(default=None),
+        includeSimulated: bool = Query(default=False),
+        blockHours: int = Query(default=5, ge=1, le=24),
+    ) -> dict[str, Any]:
+        return get_economics_intelligence(
+            store,
+            date_from=dateFrom,
+            date_to=dateTo,
+            include_simulated=includeSimulated,
+            block_hours=blockHours,
+        )
+
+    @app.get("/api/economics/blocks")
+    def economics_blocks(
+        blockHours: int = Query(default=5, ge=1, le=24),
+        agentId: Optional[str] = Query(default=None),
+        includeSimulated: bool = Query(default=False),
+        limit: int = Query(default=30, ge=1, le=200),
+    ) -> dict[str, Any]:
+        return compute_billing_blocks(
+            store,
+            block_hours=blockHours,
+            agent_id=agentId,
+            include_simulated=includeSimulated,
+            limit=limit,
         )
 
     @app.get("/api/costs/explorer")
